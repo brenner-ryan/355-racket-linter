@@ -6,13 +6,10 @@
 #   - opening a PR that closes an issue moves that issue to In Progress
 #   - closing an issue / merging its PR moves it to Done (board's built-in rule)
 #
-# The built-in Project workflows handle "added -> Todo" and "closed -> Done".
-# This file handles auto-add and the "In Progress" transition.
-#
 # REQUIRES a repo secret named PROJECT_TOKEN: a classic personal access token
 # with `project` and `repo` scopes. The built-in GITHUB_TOKEN cannot edit a
-# user-owned Project board. Without the secret, this workflow fails on the API
-# call and the board simply does not move — nothing else breaks.
+# user-owned Project board. Without the secret the API calls fail and the board
+# does not move — nothing else breaks.
 
 name: Project board
 
@@ -25,12 +22,6 @@ on:
 permissions:
   contents: read
 
-env:
-  PROJECT_URL: https://github.com/users/brenner-ryan/projects/6
-  PROJECT_ID: PVT_kwHOC63oo84BuCjC
-  STATUS_FIELD_ID: PVTSSF_lAHOC63oo84BuCjCzhsI4wA
-  IN_PROGRESS_OPTION_ID: 47fc9ee4
-
 jobs:
   # 1. Add any newly opened issue to the board.
   add-to-board:
@@ -39,20 +30,22 @@ jobs:
     steps:
       - uses: actions/add-to-project@v1.0.2
         with:
-          project-url: ${{ env.PROJECT_URL }}
+          project-url: https://github.com/users/brenner-ryan/projects/6
           github-token: ${{ secrets.PROJECT_TOKEN }}
 
   # 2. Move an issue to In Progress when it is assigned.
   issue-in-progress:
     if: github.event_name == 'issues' && github.event.action == 'assigned'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+      PROJECT_ID: PVT_kwHOC63oo84BuCjC
+      STATUS_FIELD_ID: PVTSSF_lAHOC63oo84BuCjCzhsI4wA
+      IN_PROGRESS_OPTION_ID: 47fc9ee4
+      CONTENT_ID: ${{ github.event.issue.node_id }}
     steps:
       - name: Set status to In Progress
-        env:
-          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-          CONTENT_ID: ${{ github.event.issue.node_id }}
         run: |
-          # find this issue's item id on the board (add it first if missing)
           ITEM_ID=$(gh api graphql -f query='
             mutation($project:ID!, $content:ID!) {
               addProjectV2ItemById(input:{projectId:$project, contentId:$content}) {
@@ -73,12 +66,15 @@ jobs:
   pr-in-progress:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+      PROJECT_ID: PVT_kwHOC63oo84BuCjC
+      STATUS_FIELD_ID: PVTSSF_lAHOC63oo84BuCjCzhsI4wA
+      IN_PROGRESS_OPTION_ID: 47fc9ee4
+      PR_BODY: ${{ github.event.pull_request.body }}
+      REPO: ${{ github.repository }}
     steps:
       - name: Move linked issue to In Progress
-        env:
-          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          REPO: ${{ github.repository }}
         run: |
           # pull "Closes #N" / "Fixes #N" / "Resolves #N" out of the PR body
           NUM=$(printf '%s' "$PR_BODY" | grep -oiE '(clos|fix|resolv)[a-z]* #[0-9]+' | grep -oE '[0-9]+' | head -1)
