@@ -1,0 +1,19 @@
+# Racket compiled output
+compiled/
+*/compiled/
+**/compiled/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# AI config (keep local, do not commit)
+.claude/
+.kiro/
+CLAUDE.local.md
+AGENTS.local.md
