@@ -16,6 +16,7 @@
  (struct-out ast-call)
  (struct-out ast-if)
  (struct-out ast-lambda)
+ (struct-out ast-begin)
  (struct-out ast-define)
  ;; the one warning type every checker returns
  (struct-out diagnostic))
@@ -42,9 +43,20 @@
 ;; an if expression: (if test then else)
 (struct ast-if (test then else loc) #:transparent)
 
-;; a lambda: `params` is a list of symbols, `body` is an AST node
-;; e.g.  (lambda (x) x)
+;; a lambda: `params` is a list of symbols, `body` is a single AST node.
+;; A Racket body can hold more than one expression, e.g.
+;;   (lambda (x) (display x) x)
+;; The parser keeps `body` a single node by this rule:
+;;   - one expression  -> that expression node directly
+;;   - two or more     -> wrap them in one ast-begin (see below)
+;; so every form with a body (lambda, and desugared let/cond/when) has exactly
+;; one body child and walkers recurse once. e.g.  (lambda (x) x)
 (struct ast-lambda (params body loc) #:transparent)
+
+;; a sequence of expressions evaluated in order, the value being the last.
+;; This is how a multi-expression body is represented (see ast-lambda). `exprs`
+;; is a non-empty list of AST nodes.  e.g.  (begin (display x) x)
+(struct ast-begin (exprs loc) #:transparent)
 
 ;; a top-level define: (define name value)
 ;; function defines like (define (f x) ...) are desugared by the parser into
