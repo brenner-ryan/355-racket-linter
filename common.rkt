@@ -23,10 +23,10 @@
 ;; ---------------------------------------------------------------------------
 ;; AST nodes
 ;;
-;; Every node carries `loc`, a source location (line/column), so the CLI can
-;; print warnings like  file.rkt:12:4: warning: ...
-;; `loc` is whatever read-syntax hands back (a srcloc). In hand-built example
-;; trees we just use a simple (list line col) or #f when we don't care.
+;; Every node carries `loc`, either a two-element (list line column) or #f,
+;; so the CLI can print warnings like file.rkt:12:4: warning: ...
+;; Parsers must extract line and column from the syntax object before building
+;; AST nodes; hand-built trees use the same list representation.
 ;; ---------------------------------------------------------------------------
 
 ;; a variable reference, e.g.  x
