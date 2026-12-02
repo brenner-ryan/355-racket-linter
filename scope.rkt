@@ -190,11 +190,13 @@
 ;; (let ([x 1]) body) is the call ((lambda (x) body) 1). The arguments are
 ;; walked in the outer environment, the lambda in an extended one.
 (define (walk-call fn args loc env)
+  (define arity-ds (arity-diagnostics fn args loc env))
   (match fn
     [(ast-lambda params body _)
-     (append (walk-all args env)
+     (append arity-ds
+             (walk-all args env)
              (walk-lambda params body loc env #t))]
-    [_ (append (walk fn env) (walk-all args env))]))
+    [_ (append arity-ds (walk fn env) (walk-all args env))]))
 
 ;; walk-lambda : (listof symbol) ast loc env boolean -> (listof diagnostic)
 ;; `bloc` is the loc of whatever binds the params: the lambda, or for a
@@ -263,3 +265,37 @@
              #:unless (eq? (binding-name b) '_))
     (warn 'shadowing (binding-loc b)
           "~a shadows an outer binding of ~a" (binding-name b) (binding-name b))))
+;; ---------------------------------------------------------------------------
+;; arity-mismatch
+;;
+;; Calling a procedure with the wrong number of arguments is an error at call
+;; time in Racket. When the callee is a name we can resolve to a lambda, the
+;; mismatch is visible from the text alone, so this is a static version of that
+;; runtime check.
+;;   - A define whose value is a lambda records its param count in its binding
+;;     (a name defined twice records none, see define-bindings).
+;;   - At a call whose fn is a variable, resolve the name through the
+;;     environment. This is why scoping matters here: if a local param or
+;;     define hides the function, the lookup finds that binding instead, which
+;;     has no arity, and nothing is reported. Calling the wrong function by
+;;     mistake would be worse than staying quiet.
+;;   - A call whose fn is a lambda written in place (the shape of `let`)
+;;     compares args against that lambda's params directly.
+;;   - Builtins, params and other higher-order values have no known arity, so
+;;     they are never reported.
+;; ---------------------------------------------------------------------------
+
+;; arity-diagnostics : ast (listof ast) loc env -> (listof diagnostic)
+(define (arity-diagnostics fn args loc env)
+  (define-values (name expected)
+    (match fn
+      [(ast-lambda params _ _) (values "anonymous lambda" (length params))]
+      [(ast-var name _)
+       (define b (hash-ref env name #f))
+       (values name (and b (binding-arity b)))]
+      [_ (values #f #f)]))
+  (if (and expected (not (= expected (length args))))
+      (list (warn 'arity-mismatch loc "~a expects ~a ~a but got ~a"
+                  name expected (if (= expected 1) "argument" "arguments")
+                  (length args)))
+      '()))

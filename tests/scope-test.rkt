@@ -112,3 +112,52 @@
               "a bare _ never counts as shadowing")
 (check-equal? (ids (list (def 'a (n 1)) (def 'a (n 2)) (v 'a))) '()
               "defining a top-level name twice is not shadowing")
+
+;; ---- arity-mismatch ----
+;; only the arity diagnostics, for tests where other checks also fire
+(define (arity-ids program)
+  (filter (lambda (r) (eq? r 'arity-mismatch)) (ids program)))
+
+(define def-f2 (def 'f (lam '(a b) (call (v '+) (v 'a) (v 'b)))))
+
+(check-equal? (check-scope (list def-f2 ex-call-f))
+              (list (diagnostic 'arity-mismatch 'warning
+                                "f expects 2 arguments but got 3" '(1 0)))
+              "ex-call-f passes 3 args to a 2-param f, reported at the call")
+(check-equal? (ids (list def-f2 (call (v 'f) (n 1) (n 2)))) '()
+              "right number of args is fine")
+(check-equal? (msgs (list (def 'one (lam '(a) (v 'a))) (call (v 'one))))
+              '("one expects 1 argument but got 0")
+              "singular wording for one param")
+(check-equal? (ids (list (call (v 'f) (n 1) (n 2) (n 3)) def-f2)) '(arity-mismatch)
+              "a call before the define is still checked")
+(check-equal? (arity-ids (list def-f2 (lam '(f) (call (v 'f) (n 1))))) '()
+              "a param named f hides the define, so no arity is known")
+(check-equal? (arity-ids (list def-f2
+                               (lam '() (seq (def 'f (n 1)) (call (v 'f) (n 1))))))
+              '()
+              "an internal define of f hides it, arity not reported")
+(check-equal? (ids (list def-f2 (def 'f (lam '(a) (v 'a))) (call (v 'f) (n 1))))
+              '()
+              "a name defined twice has unknown arity")
+(check-equal? (ids (list (call (v 'map) (v 'car)))) '()
+              "builtins are never reported")
+(check-equal? (ids (list (lam '(g) (call (v 'g) (n 1) (n 2))))) '()
+              "calling a param is never reported")
+(check-equal? (ids (list (lam '() (seq (def 'h (lam '(a) (v 'a)))
+                                       (call (v 'h) (n 1) (n 2))))))
+              '(arity-mismatch)
+              "an internal function define is checked too")
+(check-equal? (msgs (list (call (lam '(a b) (call (v '+) (v 'a) (v 'b))) (n 1))))
+              '("anonymous lambda expects 2 arguments but got 1")
+              "a call on a literal lambda compares args with params")
+(check-equal? (ids (list (call (lam '(a) (v 'a)) (n 1)))) '()
+              "a literal lambda called correctly is fine")
+(check-equal? (ids (list (def 'f (lam '(a) (v 'a)))
+                         (call (v 'f) (call (v 'f) (n 1) (n 2)))))
+              '(arity-mismatch)
+              "an inner bad call is reported once")
+
+;; ---- sample fixture ----
+(check-equal? (msgs (list ex-eta-lambda)) '("g is unbound")
+              "ex-eta-lambda: x is used, its callee g is unbound, the param is not reported")
