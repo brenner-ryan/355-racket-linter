@@ -8,7 +8,7 @@
 ;;   2. a recursive match that turns each S-expression into a common.rkt struct
 ;;                                                                     <- done (#2)
 ;;   3. desugar let / cond / when into the core forms                  <- done (#3)
-;;   4. bad syntax (e.g. (if x)) raises a parse error WITH its location <- #4
+;;   4. bad syntax (e.g. (if x)) raises a parse error WITH its location <- done (#4)
 ;;
 ;; The AST structs you produce already live in common.rkt — build against those.
 ;; Changing a struct's shape is a group-reviewed PR.
@@ -42,7 +42,39 @@
 (require "common.rkt")
 
 (provide parse-file
-         parse-exp)
+         parse-exp
+         (struct-out exn:fail:parse))
+
+;; ---------------------------------------------------------------------------
+;; Parse errors (#4)
+;;
+;; Anything the parser cannot turn into an AST raises exn:fail:parse instead
+;; of crashing with some internal Racket error:
+;;
+;;   message  "line:col: what went wrong\n  in: (the bad form)"
+;;   loc      the same (list line column) as an AST node's loc, or #f
+;;
+;; It is a kind of exn:fail, so main.rkt's existing (with-handlers ([exn:fail?
+;; ...])) already catches it and moves on to the next file. A caller that wants
+;; the position by itself (to print file:line:col) can read exn:fail:parse-loc.
+;; ---------------------------------------------------------------------------
+
+(struct exn:fail:parse exn:fail (loc) #:transparent)
+
+;; raise-parse-error : loc string [any] -> never
+;; `form` is the offending S-expression, shown after the message when given.
+(define (raise-parse-error loc msg [form #f])
+  (define where (if loc (format "~a:~a: " (first loc) (second loc)) ""))
+  (define in (if form (format "\n  in: ~s" form) ""))
+  (raise (exn:fail:parse (string-append where msg in)
+                         (current-continuation-marks)
+                         loc)))
+
+;; bad : syntax string -> never
+;; Every "this is not valid syntax" check in the parser goes through here, so
+;; each one reports the location of the exact form that was wrong.
+(define (bad stx msg)
+  (raise-parse-error (loc-of stx) msg (syntax->datum stx)))
 
 ;; ---------------------------------------------------------------------------
 ;; Reading
@@ -52,6 +84,7 @@
 ;; Read a .rkt file and return its top-level forms as AST nodes.
 ;; Works with or without a `#lang racket` line. require / provide / module+
 ;; forms are skipped, since they are not expressions the checks look at.
+;; Raises exn:fail:parse, with a location, on bad syntax or unreadable text.
 (define (parse-file path)
   (append-map parse-top (read-top-forms path)))
 
@@ -63,11 +96,24 @@
       (port-count-lines! in)                 ; so syntax-line/column are set
       (parameterize ([read-accept-reader #t] ; allow a `#lang` line
                      [read-accept-lang #t])
-        (let loop ([acc '()])
-          (define stx (read-syntax path in))
-          (if (eof-object? stx)
-              (append-map unwrap-module (reverse acc))
-              (loop (cons stx acc))))))))
+        ;; Text that is not even an S-expression, like a missing `)`, fails in
+        ;; the reader. Turn that into a parse error at the spot the reader names.
+        (with-handlers ([exn:fail:read? read-error->parse-error])
+          (let loop ([acc '()])
+            (define stx (read-syntax path in))
+            (if (eof-object? stx)
+                (append-map unwrap-module (reverse acc))
+                (loop (cons stx acc)))))))))
+
+;; read-error->parse-error : exn:fail:read -> never
+;; The reader's message already explains the problem; we add our loc to it.
+(define (read-error->parse-error e)
+  (define locs (exn:fail:read-srclocs e))
+  (define loc
+    (match locs
+      [(cons (srcloc _ line col _ _) _) #:when (and line col) (list line col)]
+      [_ #f]))
+  (raise-parse-error loc (exn-message e)))
 
 ;; unwrap-module : syntax -> (listof syntax)
 ;; A `#lang racket` file reads as ONE form:
@@ -409,9 +455,3 @@
 (define (head-symbol stx)
   (define l (syntax->list stx))
   (and l (pair? l) (symbol? (syntax-e (first l))) (syntax-e (first l))))
-
-;; bad : syntax string -> never
-;; Stop on syntax we cannot turn into an AST. raise-syntax-error carries the
-;; source location. Issue #4 turns this into the linter's own parse error.
-(define (bad stx msg)
-  (raise-syntax-error 'parse msg stx))

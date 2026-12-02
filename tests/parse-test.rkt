@@ -27,8 +27,15 @@
    (lambda () (delete-file path))))
 
 (define (parse-fails? src)
-  (with-handlers ([exn:fail:syntax? (lambda (e) #t)])
+  (with-handlers ([exn:fail:parse? (lambda (e) #t)])
     (parse-str src)
+    #f))
+
+;; parse-error-of : (-> any) -> (or exn:fail:parse #f)
+;; Run thunk and return the parse error it raised, or #f if it did not raise one.
+(define (parse-error-of thunk)
+  (with-handlers ([exn:fail:parse? values])
+    (thunk)
     #f))
 
 ;; --- atoms -----------------------------------------------------------------
@@ -94,8 +101,7 @@
               (list (ast-define 'x (ast-lit 1 '(2 10)) '(2 0)))
               "module+ test submodules are skipped")
 
-;; --- bad or not-yet-supported syntax fails with a syntax error ----------------
-;; (#4 replaces these with the linter's own located parse error.)
+;; --- bad or not-yet-supported syntax raises exn:fail:parse -------------------
 
 (check-true (parse-fails? "(if x)") "if without an else branch")
 (check-true (parse-fails? "(lambda (x))") "lambda without a body")
@@ -287,3 +293,37 @@
      "(define (grade s) (cond [(and (>= s 90) (<= s 100)) 'A] [(or (< s 0) (> s 100)) 'bad] [else 'other]))\n"
      "(let* ([a 1] [b (+ a 1)]) (when (> b a) (displayln b)))\n")))
  "a realistic file with let, named let, cond, and, or, when parses")
+
+;; =============================================================================
+;; Parse errors with location (#4)
+;; =============================================================================
+
+;; the bad form's own loc, and a message that starts with line:col
+(let ([e (parse-error-of (lambda () (parse-str "(if x)")))])
+  (check-true (exn:fail:parse? e) "(if x) raises a parse error")
+  (check-equal? (exn:fail:parse-loc e) '(1 0))
+  (check-true (string-prefix? (exn-message e) "1:0: if expects"))
+  (check-true (string-contains? (exn-message e) "in: (if x)")
+              "the message shows the bad form"))
+
+;; a bad form nested inside a good one points at the inner form, not the outer
+(let ([e (parse-error-of (lambda () (parse-str "(define (f)\n  (if x))")))])
+  (check-equal? (exn:fail:parse-loc e) '(2 2) "points at the (if x) on line 2"))
+
+(let ([e (parse-error-of (lambda () (parse-str "(let ([x 1] [2 y]) x)")))])
+  (check-equal? (exn:fail:parse-loc e) '(1 12) "points at the bad [2 y] binding"))
+
+(let ([e (parse-error-of (lambda () (parse-str "(cond [a 1] [else 2] [b 3])")))])
+  (check-equal? (exn:fail:parse-loc e) '(1 12) "points at the else clause that is not last"))
+
+;; text the reader cannot read at all (a missing close paren) is a parse error too
+(let ([e (parse-error-of (lambda () (parse-src-file "#lang racket\n(define x 1)\n(define (f y)\n  (+ y 1)\n")))])
+  (check-true (exn:fail:parse? e) "a missing ) is a parse error, not a crash")
+  (check-true (list? (exn:fail:parse-loc e)) "and it has a location"))
+
+;; parse errors are exn:fail, so main.rkt's (with-handlers ([exn:fail? ...])) catches them
+(check-true (exn:fail? (parse-error-of (lambda () (parse-str "(lambda (x))")))))
+
+;; the good case: valid code raises nothing
+(check-false (parse-error-of (lambda () (parse-str "(if x 1 2)"))))
+(check-false (parse-error-of (lambda () (parse-src-file "#lang racket\n(define (f y) (+ y 1))\n"))))
