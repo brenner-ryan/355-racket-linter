@@ -21,7 +21,8 @@ The tests run clean (they are placeholders) — that is the starting point.
 `common.rkt` holds the shared types everybody depends on:
 
 - the **AST** structs — `ast-var`, `ast-lit`, `ast-call`, `ast-if`,
-  `ast-lambda`, `ast-define`. This is the shape of a parsed program.
+  `ast-lambda`, `ast-begin`, `ast-define`. This is the shape of a parsed
+  program. (`ast-begin` holds a multi-expression body — see `common.rkt`.)
 - the **`diagnostic`** struct — the single warning type every checker returns.
 
 These are already defined so you can start today. **Any change to a struct in
