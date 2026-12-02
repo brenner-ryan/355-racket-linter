@@ -327,3 +327,38 @@
 ;; the good case: valid code raises nothing
 (check-false (parse-error-of (lambda () (parse-str "(if x 1 2)"))))
 (check-false (parse-error-of (lambda () (parse-src-file "#lang racket\n(define (f y) (+ y 1))\n"))))
+
+;; =============================================================================
+;; Splicing begin at the top level and in bodies
+;; A (begin ...) in a sequence is flattened into it, like Racket does, so its
+;; defines are ordinary top-level / internal defines that scope.rkt binds.
+;; =============================================================================
+
+(check-equal? (parse-src-file "(begin (define a 1) (define b 2))\n(+ a b)\n")
+              (list (ast-define 'a (ast-lit 1 '(1 17)) '(1 7))
+                    (ast-define 'b (ast-lit 2 '(1 30)) '(1 20))
+                    (ast-call (ast-var '+ '(2 1))
+                              (list (ast-var 'a '(2 3)) (ast-var 'b '(2 5)))
+                              '(2 0)))
+              "a top-level begin is spliced into the file's forms")
+
+(check-equal? (length (parse-src-file "(begin (begin (define a 1)) (begin))\na\n"))
+              2
+              "nested and empty top-level begins splice too")
+
+(check-equal? (parse-str "(lambda () (begin (define a 1) a))")
+              (ast-lambda '()
+                          (ast-begin (list (ast-define 'a (ast-lit 1 '(1 28)) '(1 18))
+                                           (ast-var 'a '(1 31)))
+                                     '(1 18))
+                          '(1 0))
+              "a begin directly in a body is spliced into the body")
+
+(check-equal? (parse-str "(if c (begin a b) d)")
+              (ast-if (ast-var 'c '(1 4))
+                      (ast-begin (list (ast-var 'a '(1 13)) (ast-var 'b '(1 15))) '(1 6))
+                      (ast-var 'd '(1 18))
+                      '(1 0))
+              "a begin used as an expression stays an ast-begin")
+
+(check-true (parse-fails? "(lambda () (begin))") "a body that splices to nothing has no body")

@@ -86,7 +86,23 @@
 ;; forms are skipped, since they are not expressions the checks look at.
 ;; Raises exn:fail:parse, with a location, on bad syntax or unreadable text.
 (define (parse-file path)
-  (append-map parse-top (read-top-forms path)))
+  (append-map parse-top (splice-begins (read-top-forms path))))
+
+;; splice-begins : (listof syntax) -> (listof syntax)
+;; At the top level and in a body, Racket "splices" a (begin form ...): its
+;; forms act as if they were written directly in the surrounding sequence. So
+;;   (begin (define a 1) (define b 2))
+;;   (+ a b)
+;; defines a and b for the whole file. We flatten those begins (nested ones
+;; too) before parsing, so their defines are seen as ordinary top-level or body
+;; defines and scope.rkt binds them. A begin used as an expression, like
+;; (if c (begin a b) d), is not in a sequence and stays an ast-begin.
+(define (splice-begins forms)
+  (append-map (lambda (f)
+                (if (eq? (head-symbol f) 'begin)
+                    (splice-begins (rest (syntax->list f)))
+                    (list f)))
+              forms))
 
 ;; read-top-forms : path -> (listof syntax)
 ;; Every top-level form in the file, each still carrying its line and column.
@@ -332,7 +348,7 @@
        (for/list ([b (binding-list bs)])
          (define-values (f e) (parse-binding b))
          (ast-define f (parse-exp e) (loc-of b))))
-     (ast-call (ast-lambda '() (ast-begin (append defs (map parse-exp body)) loc) loc)
+     (ast-call (ast-lambda '() (ast-begin (append defs (map parse-exp (splice-begins body))) loc) loc)
                '()
                loc)]
     [_ (bad stx "letrec expects bindings and a body")]))
@@ -445,11 +461,13 @@
 ;; parse-body : syntax (listof syntax) -> ast
 ;; The ast-begin rule from common.rkt: one expression is that node directly;
 ;; two or more are wrapped in one ast-begin located at the first expression.
-(define (parse-body where body)
-  (match body
+;; A (begin ...) written directly in the body is spliced first (see
+;; splice-begins), so a define inside it is an ordinary internal define.
+(define (parse-body where body-forms)
+  (match (splice-begins body-forms)
     [(list) (bad where "expected a body")]
     [(list one) (parse-exp one)]
-    [_ (ast-begin (map parse-exp body) (loc-of (first body)))]))
+    [body (ast-begin (map parse-exp body) (loc-of (first body)))]))
 
 ;; head-symbol : syntax -> (or symbol #f)
 (define (head-symbol stx)
