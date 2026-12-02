@@ -203,8 +203,11 @@
   (define forms (if (ast-begin? body) (ast-begin-exprs body) (list body)))
   (define pbinds (for/list ([p (in-list params)]) (binding p bloc #f #f)))
   (define dbinds (define-bindings (filter ast-define? forms)))
-  (define inner (extend (extend env pbinds) dbinds))
-  (append (walk-forms forms inner)
+  (define with-params (extend env pbinds))
+  (define inner (extend with-params dbinds))
+  (append (shadow-diagnostics pbinds env)
+          (shadow-diagnostics dbinds with-params)
+          (walk-forms forms inner)
           (unused-diagnostics (append (if let? pbinds '()) dbinds) '())))
 
 ;; ---------------------------------------------------------------------------
@@ -232,3 +235,31 @@
                           (string-prefix? (symbol->string (binding-name b)) "_")))
     (warn 'unused-var (binding-loc b)
           "~a is defined but never used" (binding-name b))))
+
+;; ---------------------------------------------------------------------------
+;; shadowing
+;;
+;; A new binding shadows an outer one when the name is already in the
+;; environment at the point where the new binding is made. Lexical scoping
+;; says the inner name wins inside its scope, so the outer variable becomes
+;; unreachable there, which is usually a slip. The check is made against the
+;; environment as it was before the new binding was added.
+;;   - Params and internal defines are checked; the outer binding must be a
+;;     user one (a param, an internal define or a top-level define).
+;;   - Shadowing a builtin is not reported: (lambda (list) ...) is common.
+;;   - Sibling scopes are not shadowing. Two separate lambdas that both take x
+;;     never meet, because each environment is extended from the same outer one
+;;     and the extension is dropped when the walk leaves the lambda.
+;;   - A bare _ is not reported, it means "ignored".
+;; A top-level name defined twice is a redefinition, not shadowing, and is not
+;; handled here since top-level bindings are never checked against themselves.
+;; ---------------------------------------------------------------------------
+
+;; shadow-diagnostics : (listof binding) env -> (listof diagnostic)
+;; `outer` is the environment before these bindings were added.
+(define (shadow-diagnostics bindings outer)
+  (for/list ([b (in-list bindings)]
+             #:when (hash-has-key? outer (binding-name b))
+             #:unless (eq? (binding-name b) '_))
+    (warn 'shadowing (binding-loc b)
+          "~a shadows an outer binding of ~a" (binding-name b) (binding-name b))))
