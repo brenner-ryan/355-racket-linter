@@ -45,7 +45,11 @@
 ;;   loc     where to report a problem with this binding
 ;;   used?   set when a lookup finds it
 ;;   arity   param count if the name is bound to a lambda by a define, else #f
-(struct binding (name loc [used? #:mutable] [arity #:mutable]))
+;;   def?    #t for a define (as opposed to a lambda param)
+;;   refs    for a define: the other defines its value mentions (call-graph edges)
+(struct binding (name loc [used? #:mutable] [arity #:mutable]
+                      [def? #:auto #:mutable] [refs #:auto #:mutable])
+  #:auto-value #f)
 
 ;; extend : env (listof binding) -> env
 ;; A new environment with the bindings added; the old one is not changed.
@@ -115,7 +119,9 @@
     (match-define (ast-define name value loc) d)
     (define old (findf (lambda (b) (eq? (binding-name b) name)) acc))
     (cond [old (set-binding-arity! old #f) acc]
-          [else (cons (binding name loc #f (lambda-arity value)) acc)]))
+          [else (let ([nb (binding name loc #f (lambda-arity value))])
+                  (set-binding-def?! nb #t)
+                  (cons nb acc))]))
   (reverse (for/fold ([acc '()]) ([d (in-list defs)]) (add acc d))))
 
 ;; ---------------------------------------------------------------------------
@@ -128,8 +134,11 @@
 (define (check-scope program)
   (define tops (define-bindings (filter ast-define? program)))
   (define env (extend (hasheq) tops))
-  (append (walk-forms program env)
-          (unused-diagnostics tops '(main))))
+  (define groups (box '()))
+  (parameterize ([pending groups])
+    (define ds (walk-forms program env))
+    (unused-diagnostics tops '(main))
+    (append ds (resolve-unused (reverse (unbox groups))))))
 
 ;; walk : ast env -> (listof diagnostic)
 (define (walk node env)
@@ -157,15 +166,26 @@
                   [_ (walk f env)]))
               forms))
 
+;; current-owner : the define whose value is being walked, or #f at the top level
+;; or inside a let-style lambda that is not in any define.
+(define current-owner (make-parameter #f))
+
 ;; walk-define : binding ast env -> (listof diagnostic)
-;; A define sees its own name, so recursion works. A reference to itself from
-;; its own value does not count as a use, otherwise a recursive function that
-;; nothing calls would look used. So the used? flag is put back afterwards.
+;; A define sees its own name, so recursion works. Uses of other defines from
+;; inside this value are recorded as call-graph edges, not as uses (see
+;; unused-var below), so the owner is set while the value is walked.
 (define (walk-define b value env)
-  (define before (binding-used? b))
-  (define ds (walk value env))
-  (set-binding-used?! b before)
-  ds)
+  (parameterize ([current-owner b]) (walk value env)))
+
+;; note-use! : binding -> void
+;; A mention of a define from inside another define is an edge in the call
+;; graph; a mention of itself is ignored. Anything else is a real use.
+(define (note-use! b)
+  (define owner (current-owner))
+  (cond [(and (binding-def? b) owner)
+         (unless (eq? owner b)
+           (set-binding-refs! owner (cons b (or (binding-refs owner) '()))))]
+        [else (set-binding-used?! b #t)]))
 
 ;; ---------------------------------------------------------------------------
 ;; unbound-var
@@ -182,7 +202,7 @@
 ;; walk-var : symbol loc env -> (listof diagnostic)
 (define (walk-var name loc env)
   (define b (hash-ref env name #f))
-  (cond [b (set-binding-used?! b #t) '()]
+  (cond [b (note-use! b) '()]
         [(set-member? racket-builtins name) '()]
         [else (list (warn 'unbound-var loc "~a is unbound" name))]))
 
@@ -229,12 +249,43 @@
 ;; because the nested lambda looks the name up in the environment it captured.
 ;; ---------------------------------------------------------------------------
 
-;; unused-diagnostics : (listof binding) (listof symbol) -> (listof diagnostic)
+;; Mutual recursion: a define counts as used only if it is reachable from
+;; something that runs: a top-level expression, `main`, a _name, a let binding's
+;; body. Defines that only call each other are dead as a group, so both warn.
+;; While walking, a mention of a define from inside another define is recorded
+;; as an edge (note-use!). Once the whole program is walked, resolve-unused
+;; follows the edges from every root.
+
+;; pending : box of (listof (cons (listof binding) (listof symbol))), or #f
+(define pending (make-parameter #f))
+
+;; unused-diagnostics : (listof binding) (listof symbol) -> '()
+;; Register a group of bindings to be checked once the walk is done. Returns no
+;; diagnostics now; resolve-unused produces them at the end.
 (define (unused-diagnostics bindings exempt)
-  (for/list ([b (in-list bindings)]
-             #:unless (or (binding-used? b)
-                          (memq (binding-name b) exempt)
-                          (string-prefix? (symbol->string (binding-name b)) "_")))
+  (set-box! (pending) (cons (cons bindings exempt) (unbox (pending))))
+  '())
+
+(define (root? b exempt)
+  (or (binding-used? b)
+      (memq (binding-name b) exempt)
+      (string-prefix? (symbol->string (binding-name b)) "_")))
+
+;; resolve-unused : (listof (cons (listof binding) (listof symbol))) -> (listof diagnostic)
+(define (resolve-unused groups)
+  (define queue
+    (for*/list ([g (in-list groups)] [b (in-list (car g))] #:when (root? b (cdr g))) b))
+  (let loop ([q queue])
+    (unless (null? q)
+      (define fresh
+        (for/list ([r (in-list (or (binding-refs (car q)) '()))]
+                   #:unless (binding-used? r))
+          (set-binding-used?! r #t)
+          r))
+      (loop (append (cdr q) fresh))))
+  (for*/list ([g (in-list groups)]
+              [b (in-list (car g))]
+              #:unless (root? b (cdr g)))
     (warn 'unused-var (binding-loc b)
           "~a is defined but never used" (binding-name b))))
 

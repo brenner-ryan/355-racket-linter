@@ -161,3 +161,19 @@
 ;; ---- sample fixture ----
 (check-equal? (msgs (list ex-eta-lambda)) '("g is unbound")
               "ex-eta-lambda: x is used, its callee g is unbound, the param is not reported")
+
+;; ---- unused-var: mutual recursion ----
+(define (ev-od) ; ev? and od? call each other
+  (list (def 'ev? (lam '(k) (call (v 'od?) (v 'k))) '(1 0))
+        (def 'od? (lam '(k) (call (v 'ev?) (v 'k))) '(2 0))))
+(check-equal? (ids (ev-od)) '(unused-var unused-var)
+              "two defines that only call each other are both unused")
+(check-equal? (ids (append (ev-od) (list (call (v 'ev?) (n 1))))) '()
+              "a top-level call to one of them makes both used")
+(check-equal? (ids (append (ev-od) (list (def 'main (lam '() (call (v 'od?) (n 1)))))))
+              '()
+              "main reaches them, so both are used")
+(check-equal? (ids (list (def 'helper (lam '() (n 1)) '(1 0))
+                         (def 'dead (lam '() (call (v 'helper))) '(2 0))))
+              '(unused-var unused-var)
+              "a helper only called by an unused define is unused too")
