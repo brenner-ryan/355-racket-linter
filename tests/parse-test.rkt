@@ -102,5 +102,188 @@
 (check-true (parse-fails? "(define)") "empty define")
 (check-true (parse-fails? "()") "empty application")
 (check-true (parse-fails? "(lambda args args)") "rest args have no node yet")
-(check-true (parse-fails? "(let ([x 1]) x)") "let waits for the desugaring in #3")
-(check-true (parse-fails? "(cond [else 1])") "cond waits for the desugaring in #3")
+(check-true (parse-fails? "(case x [(1) 2])") "case has no desugaring yet")
+(check-true (parse-fails? "(set! x 1)") "set! has no node yet")
+
+;; =============================================================================
+;; Desugaring (#3)
+;; Each derived form is checked against the exact core tree it should become.
+;; All nodes a desugaring builds carry the loc of the original form, (1 0) here.
+;; =============================================================================
+
+(define L '(1 0))
+
+;; --- let: an immediately applied lambda (the shape scope.rkt looks for) -------
+
+(check-equal? (parse-str "(let ([x 1]) x)")
+              (ast-call (ast-lambda '(x) (ast-var 'x '(1 13)) L)
+                        (list (ast-lit 1 '(1 9)))
+                        L)
+              "let => ((lambda (x) x) 1)")
+
+(check-equal? (parse-str "(let ([x 1] [y 2]) x y)")
+              (ast-call (ast-lambda '(x y)
+                                    (ast-begin (list (ast-var 'x '(1 19))
+                                                     (ast-var 'y '(1 21)))
+                                               '(1 19))
+                                    L)
+                        (list (ast-lit 1 '(1 9)) (ast-lit 2 '(1 15)))
+                        L)
+              "two bindings and a two-expression body")
+
+(check-equal? (parse-str "(let () 5)")
+              (ast-call (ast-lambda '() (ast-lit 5 '(1 8)) L) '() L)
+              "let with no bindings")
+
+;; --- named let: a letrec of the loop function, then one call -------------------
+
+(check-equal? (parse-str "(let loop ([i 0]) (loop i))")
+              (ast-call (ast-lambda '()
+                                    (ast-begin
+                                     (list (ast-define 'loop
+                                                       (ast-lambda '(i)
+                                                                   (ast-call (ast-var 'loop '(1 19))
+                                                                             (list (ast-var 'i '(1 24)))
+                                                                             '(1 18))
+                                                                   L)
+                                                       L)
+                                           (ast-call (ast-var 'loop L)
+                                                     (list (ast-lit 0 '(1 14)))
+                                                     L))
+                                     L)
+                                    L)
+                        '()
+                        L)
+              "named let => ((lambda () (define loop (lambda (i) ...)) (loop 0)))")
+
+;; --- let*: nested lets -----------------------------------------------------------
+
+(check-equal? (parse-str "(let* ([x 1] [y x]) y)")
+              (ast-call (ast-lambda '(x)
+                                    (ast-call (ast-lambda '(y) (ast-var 'y '(1 20)) L)
+                                              (list (ast-var 'x '(1 16)))
+                                              L)
+                                    L)
+                        (list (ast-lit 1 '(1 10)))
+                        L)
+              "let* => (let ([x 1]) (let ([y x]) y))")
+
+(check-equal? (parse-str "(let* () 5)")
+              (ast-call (ast-lambda '() (ast-lit 5 '(1 9)) L) '() L)
+              "let* with no bindings")
+
+;; --- letrec: a lambda whose body is an ast-begin of defines --------------------
+
+(check-equal? (parse-str "(letrec ([f g] [g f]) f)")
+              (ast-call (ast-lambda '()
+                                    (ast-begin (list (ast-define 'f (ast-var 'g '(1 12)) '(1 9))
+                                                     (ast-define 'g (ast-var 'f '(1 18)) '(1 15))
+                                                     (ast-var 'f '(1 22)))
+                                               L)
+                                    L)
+                        '()
+                        L)
+              "letrec => ((lambda () (define f g) (define g f) f))")
+
+(check-equal? (parse-str "(letrec* ([f 1]) f)")
+              (parse-str "(letrec  ([f 1]) f)")
+              "letrec* desugars the same way as letrec")
+
+;; --- cond ------------------------------------------------------------------------
+
+(check-equal? (parse-str "(cond [a 1] [else 2])")
+              (ast-if (ast-var 'a '(1 7)) (ast-lit 1 '(1 9)) (ast-lit 2 '(1 18)) '(1 6))
+              "cond => nested if, else is the last branch")
+
+(check-equal? (parse-str "(cond [a 1] [b 2])")
+              (ast-if (ast-var 'a '(1 7))
+                      (ast-lit 1 '(1 9))
+                      (ast-if (ast-var 'b '(1 13)) (ast-lit 2 '(1 15)) (ast-lit (void) L) '(1 12))
+                      '(1 6))
+              "cond with no else gives (void) when nothing matches")
+
+(check-equal? (parse-str "(cond [a (f) 1])")
+              (ast-if (ast-var 'a '(1 7))
+                      (ast-begin (list (ast-call (ast-var 'f '(1 10)) '() '(1 9))
+                                       (ast-lit 1 '(1 13)))
+                                 '(1 9))
+                      (ast-lit (void) L)
+                      '(1 6))
+              "a clause with two expressions uses ast-begin")
+
+;; [test] binds the test to a temp so it runs once
+(check-match (parse-str "(cond [(f x)] [else 2])")
+             (ast-call (ast-lambda (list t)
+                                   (ast-if (ast-var t1 _) (ast-var t2 _) (ast-lit 2 _) _)
+                                   _)
+                       (list (ast-call (ast-var 'f _) _ _))
+                       _)
+             (and (eq? t t1) (eq? t t2)))
+
+;; [test => f] calls f on the test's value
+(check-match (parse-str "(cond [(f x) => g])")
+             (ast-call (ast-lambda (list t)
+                                   (ast-if (ast-var t1 _)
+                                           (ast-call (ast-var 'g _) (list (ast-var t2 _)) _)
+                                           (ast-lit (? void?) _)
+                                           _)
+                                   _)
+                       (list (ast-call (ast-var 'f _) _ _))
+                       _)
+             (and (eq? t t1) (eq? t t2)))
+
+(check-true (parse-fails? "(cond [else 1] [a 2])") "else must be last")
+(check-true (parse-fails? "(cond x)") "a clause must be a list")
+
+;; --- when / unless -----------------------------------------------------------------
+
+(check-equal? (parse-str "(when a (f) 1)")
+              (ast-if (ast-var 'a '(1 6))
+                      (ast-begin (list (ast-call (ast-var 'f '(1 9)) '() '(1 8))
+                                       (ast-lit 1 '(1 12)))
+                                 '(1 8))
+                      (ast-lit (void) L)
+                      L)
+              "when => (if a (begin ...) (void))")
+
+(check-equal? (parse-str "(unless a 1)")
+              (ast-if (ast-var 'a '(1 8)) (ast-lit (void) L) (ast-lit 1 '(1 10)) L)
+              "unless => (if a (void) ...)")
+
+(check-true (parse-fails? "(when a)") "when needs a body")
+
+;; --- and / or ----------------------------------------------------------------------
+
+(check-equal? (parse-str "(and)") (ast-lit #t L))
+(check-equal? (parse-str "(and a)") (ast-var 'a '(1 5)))
+(check-equal? (parse-str "(and a b)")
+              (ast-if (ast-var 'a '(1 5)) (ast-var 'b '(1 7)) (ast-lit #f L) L)
+              "and => (if a b #f)")
+
+(check-equal? (parse-str "(or)") (ast-lit #f L))
+(check-equal? (parse-str "(or a)") (ast-var 'a '(1 4)))
+;; or => (let ([tmp a]) (if tmp tmp b))
+(check-match (parse-str "(or a b)")
+             (ast-call (ast-lambda (list t)
+                                   (ast-if (ast-var t1 _) (ast-var t2 _) (ast-var 'b '(1 6)) _)
+                                   _)
+                       (list (ast-var 'a '(1 4)))
+                       _)
+             (and (eq? t t1) (eq? t t2)))
+
+(check-false (equal? (parse-str "(or a b)") (parse-str "(or a b)"))
+             "each or gets a fresh temp name, so temps can never shadow each other")
+
+;; --- a whole file that uses them, so the parser can run on real homework --------
+
+(check-not-exn
+ (lambda ()
+   (parse-src-file
+    (string-append
+     "#lang racket\n"
+     "(define (fact n) (if (= n 0) 1 (* n (fact (- n 1)))))\n"
+     "(define (sum lst) (let loop ([l lst] [acc 0])\n"
+     "  (cond [(null? l) acc] [else (loop (cdr l) (+ acc (car l)))])))\n"
+     "(define (grade s) (cond [(and (>= s 90) (<= s 100)) 'A] [(or (< s 0) (> s 100)) 'bad] [else 'other]))\n"
+     "(let* ([a 1] [b (+ a 1)]) (when (> b a) (displayln b)))\n")))
+ "a realistic file with let, named let, cond, and, or, when parses")

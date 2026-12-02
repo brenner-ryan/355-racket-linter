@@ -7,7 +7,7 @@
 ;;   1. read-syntax the file so every form keeps its line/column      <- done (#2)
 ;;   2. a recursive match that turns each S-expression into a common.rkt struct
 ;;                                                                     <- done (#2)
-;;   3. desugar let / cond / when into the core forms                  <- #3
+;;   3. desugar let / cond / when into the core forms                  <- done (#3)
 ;;   4. bad syntax (e.g. (if x)) raises a parse error WITH its location <- #4
 ;;
 ;; The AST structs you produce already live in common.rkt — build against those.
@@ -19,6 +19,25 @@
 ;;
 ;;   e ::= x | literal | (quote d) | (if e e e) | (lambda (x ...) e ...+)
 ;;       | (begin e ...+) | (define x e) | (define (f x ...) e ...+) | (e e ...)
+;;
+;; Everything else we accept is "derived syntax": it is rewritten (desugared)
+;; into the forms above, the same trick our interpreters in class used, so
+;; scope.rkt and rules.rkt only ever see the small core language:
+;;
+;;   (let ([x e] ...) body)         => ((lambda (x ...) body) e ...)
+;;   (let loop ([x e] ...) body)    => ((lambda () (define loop (lambda (x ...) body))
+;;                                                 (loop e ...)))
+;;   (let* ([x e] [y e2]) body)     => (let ([x e]) (let ([y e2]) body))
+;;   (letrec ([f e] ...) body)      => ((lambda () (define f e) ... body))
+;;   (cond [t e ...] ... [else e])  => (if t (begin e ...) ... e)
+;;   (when t e ...)                 => (if t (begin e ...) (void))
+;;   (unless t e ...)               => (if t (void) (begin e ...))
+;;   (and a b ...)                  => (if a (and b ...) #f)
+;;   (or a b ...)                   => (let ([tmp a]) (if tmp tmp (or b ...)))
+;;
+;; The let shapes are exactly what scope.rkt looks for (see PR #13): a let is
+;; an immediately applied lambda, and a letrec is a lambda whose body is an
+;; ast-begin of ast-defines.
 
 (require "common.rkt")
 
@@ -87,12 +106,12 @@
       '()
       (list (parse-exp stx))))
 
-;; Forms that need desugaring (#3) or have no node in common.rkt yet. Parsing
-;; them as ordinary calls would make the scope checks report `let`, `and` and
-;; friends as unbound, so for now we stop with a clear message instead.
+;; Forms we cannot turn into the common.rkt AST yet. Parsing them as ordinary
+;; calls would make the scope checks report `case`, `set!` and friends as
+;; unbound, so we stop with a clear message instead.
 (define not-yet-supported
-  '(let let* letrec letrec* let-values let*-values define-values
-    cond case when unless and or do
+  '(let-values let*-values define-values
+    case do
     set! quasiquote unquote
     struct define-struct match match-define
     for for/list for/fold for* for*/list))
@@ -142,6 +161,15 @@
     [(define)
      (parse-define stx args loc)]
 
+    ;; derived forms, desugared into the core (see the table at the top)
+    [(let) (parse-let stx args loc)]
+    [(let*) (parse-let* stx args loc)]
+    [(letrec letrec*) (parse-letrec stx args loc)]
+    [(cond) (parse-cond stx args loc)]
+    [(when unless) (parse-when-unless kw stx args loc)]
+    [(and) (parse-and args loc)]
+    [(or) (parse-or args loc)]
+
     [else
      (if (memq kw not-yet-supported)
          (bad stx (format "~a is not supported by the parser yet" kw))
@@ -170,6 +198,189 @@
                              loc)
                  loc)]
     [_ (bad stx "define expects a name and a value, or (name param ...) and a body")]))
+
+;; ---------------------------------------------------------------------------
+;; Desugaring: derived forms -> core forms
+;;
+;; Every node a desugaring builds gets the loc of the form it came from, so a
+;; warning about a let still points at that let in the source.
+;; ---------------------------------------------------------------------------
+
+;; parse-binding : syntax -> (values symbol syntax)
+;; One [name expr] pair from a let, let* or letrec.
+(define (parse-binding b)
+  (match (syntax->list b)
+    [(list x e) #:when (symbol? (syntax-e x)) (values (syntax-e x) e)]
+    [_ (bad b "a binding must look like [name expr]")]))
+
+;; binding-list : syntax -> (listof syntax)
+;; The ([x e] ...) part of a let, as a list of binding forms.
+(define (binding-list bs)
+  (or (syntax->list bs)
+      (bad bs "expected a list of bindings like ([x 1] [y 2])")))
+
+;; parse-let : syntax (listof syntax) loc -> ast
+;; (let ([x e] ...) body) is a lambda applied right away:
+;;   ((lambda (x ...) body) e ...)
+;; The e's are outside the lambda, so they cannot see x (that is what makes
+;; let different from let*). A named let is handled by parse-named-let.
+(define (parse-let stx args loc)
+  (match args
+    [(list name bs body ..1)
+     #:when (symbol? (syntax-e name))
+     (parse-named-let stx (syntax-e name) bs body loc)]
+    [(list bs body ..1)
+     (define-values (xs es) (for/lists (xs es) ([b (binding-list bs)])
+                              (parse-binding b)))
+     (ast-call (ast-lambda xs (parse-body stx body) loc)
+               (map parse-exp es)
+               loc)]
+    [_ (bad stx "let expects bindings and a body")]))
+
+;; parse-named-let : syntax symbol syntax (listof syntax) loc -> ast
+;; (let loop ([x e] ...) body) defines a local recursive function and calls it
+;; once. That is a letrec of `loop` followed by a call:
+;;   ((lambda () (define loop (lambda (x ...) body)) (loop e ...)))
+;; The recursion inside `body` refers back to `loop`, which is why it needs the
+;; letrec shape instead of a plain let.
+(define (parse-named-let stx name bs body loc)
+  (define-values (xs es) (for/lists (xs es) ([b (binding-list bs)])
+                           (parse-binding b)))
+  (define loop-fn (ast-define name (ast-lambda xs (parse-body stx body) loc) loc))
+  (define first-call (ast-call (ast-var name loc) (map parse-exp es) loc))
+  (ast-call (ast-lambda '() (ast-begin (list loop-fn first-call) loc) loc)
+            '()
+            loc))
+
+;; parse-let* : syntax (listof syntax) loc -> ast
+;; (let* ([x e1] [y e2]) body) is one let per binding, nested, so each binding
+;; can see the ones before it:
+;;   (let ([x e1]) (let ([y e2]) body))
+(define (parse-let* stx args loc)
+  (match args
+    [(list bs body ..1)
+     (define (nest bindings)
+       (match bindings
+         ['() (parse-body stx body)]
+         [(cons b more)
+          (define-values (x e) (parse-binding b))
+          (ast-call (ast-lambda (list x) (nest more) loc)
+                    (list (parse-exp e))
+                    loc)]))
+     (define all (binding-list bs))
+     (if (null? all)
+         ;; (let* () body) is just (let () body)
+         (ast-call (ast-lambda '() (parse-body stx body) loc) '() loc)
+         (nest all))]
+    [_ (bad stx "let* expects bindings and a body")]))
+
+;; parse-letrec : syntax (listof syntax) loc -> ast
+;; (letrec ([f e] ...) body) lets every e see every f, for mutual recursion.
+;; Internal defines already work that way in scope.rkt, so:
+;;   ((lambda () (define f e) ... body ...))
+;; letrec* is the same, since internal defines run in order.
+(define (parse-letrec stx args loc)
+  (match args
+    [(list bs body ..1)
+     (define defs
+       (for/list ([b (binding-list bs)])
+         (define-values (f e) (parse-binding b))
+         (ast-define f (parse-exp e) (loc-of b))))
+     (ast-call (ast-lambda '() (ast-begin (append defs (map parse-exp body)) loc) loc)
+               '()
+               loc)]
+    [_ (bad stx "letrec expects bindings and a body")]))
+
+;; with-temp : symbol ast loc (ast-var -> ast) -> ast
+;; (let ([tmp init]) (make-body tmp)) with a fresh name that can never clash
+;; with (or shadow) a name in the user's program. `or` and `cond`'s [test]
+;; clause need this so they do not evaluate the test twice, which would also
+;; make scope.rkt report any warning in the test twice.
+(define (with-temp prefix init loc make-body)
+  (define tmp (gensym prefix))
+  (ast-call (ast-lambda (list tmp) (make-body (ast-var tmp loc)) loc)
+            (list init)
+            loc))
+
+;; void-lit : loc -> ast
+;; What a one-armed when/unless or a cond with no else gives when nothing runs.
+(define (void-lit loc) (ast-lit (void) loc))
+
+;; parse-cond : syntax (listof syntax) loc -> ast
+;; Each clause becomes one if, nested in order:
+;;   (cond [t1 e1 ...] [t2 e2 ...] [else e3 ...])
+;;   => (if t1 (begin e1 ...) (if t2 (begin e2 ...) (begin e3 ...)))
+;; Two less common clause shapes:
+;;   [t]       gives t's own value:  (let ([tmp t]) (if tmp tmp rest))
+;;   [t => f]  passes t's value to f: (let ([tmp t]) (if tmp (f tmp) rest))
+(define (parse-cond stx clauses loc)
+  (let loop ([clauses clauses])
+    (match clauses
+      ['() (void-lit loc)]                 ; no clause matched and no else
+      [(cons c more)
+       (define cloc (loc-of c))
+       (define parts (syntax->list c))
+       (unless (and parts (pair? parts))
+         (bad c "a cond clause must look like [test expr ...]"))
+       (define test (first parts))
+       (define rhs (rest parts))
+       (cond
+         [(eq? (syntax-e test) 'else)
+          (unless (null? more) (bad c "else must be the last cond clause"))
+          (parse-body c rhs)]
+         [(null? rhs)
+          (with-temp 'cond (parse-exp test) cloc
+            (lambda (tmp) (ast-if tmp tmp (loop more) cloc)))]
+         [(eq? (syntax-e (first rhs)) '=>)
+          (match rhs
+            [(list _ f)
+             (with-temp 'cond (parse-exp test) cloc
+               (lambda (tmp)
+                 (ast-if tmp (ast-call (parse-exp f) (list tmp) cloc) (loop more) cloc)))]
+            [_ (bad c "=> in a cond clause needs exactly one function after it")])]
+         [else
+          (ast-if (parse-exp test) (parse-body c rhs) (loop more) cloc)])])))
+
+;; parse-when-unless : symbol syntax (listof syntax) loc -> ast
+;;   (when t e ...)   => (if t (begin e ...) (void))
+;;   (unless t e ...) => (if t (void) (begin e ...))
+(define (parse-when-unless kw stx args loc)
+  (match args
+    [(list test body ..1)
+     (define t (parse-exp test))
+     (define b (parse-body stx body))
+     (if (eq? kw 'when)
+         (ast-if t b (void-lit loc) loc)
+         (ast-if t (void-lit loc) b loc))]
+    [_ (bad stx (format "~a expects a test and a body" kw))]))
+
+;; parse-and : (listof syntax) loc -> ast
+;;   (and)         => #t
+;;   (and a)       => a
+;;   (and a b ...) => (if a (and b ...) #f)
+(define (parse-and args loc)
+  (match args
+    ['() (ast-lit #t loc)]
+    [(list a) (parse-exp a)]
+    [(cons a more) (ast-if (parse-exp a) (parse-and more loc) (ast-lit #f loc) loc)]))
+
+;; parse-or : (listof syntax) loc -> ast
+;;   (or)         => #f
+;;   (or a)       => a
+;;   (or a b ...) => (let ([tmp a]) (if tmp tmp (or b ...)))
+;; `or` returns a's value itself (not just #t), so a is bound to a temp
+;; instead of being copied into both the test and the then branch.
+(define (parse-or args loc)
+  (match args
+    ['() (ast-lit #f loc)]
+    [(list a) (parse-exp a)]
+    [(cons a more)
+     (with-temp 'or (parse-exp a) loc
+       (lambda (tmp) (ast-if tmp tmp (parse-or more loc) loc)))]))
+
+;; ---------------------------------------------------------------------------
+;; Parameters and bodies
+;; ---------------------------------------------------------------------------
 
 ;; parse-params : syntax -> (listof symbol)
 ;; The parameter list of a lambda. A bare symbol (lambda args ...) or a dotted
