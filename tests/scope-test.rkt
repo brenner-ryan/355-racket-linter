@@ -134,12 +134,12 @@
               "defining a top-level name twice is not shadowing")
 
 ;; ---- duplicate params ----
-(check-equal? (ids (list (lam '(x x) (v 'x)))) '(unbound-var)
+(check-equal? (ids (list (lam '(x x) (v 'x)))) '(duplicate-param)
               "duplicate param x is reported")
-(check-equal? (ids (list (lam '(x y x) (v 'x)))) '(unbound-var)
+(check-equal? (ids (list (lam '(x y x) (v 'x)))) '(duplicate-param)
               "the second x is a duplicate")
-(check-equal? (filter (lambda (r) (eq? r 'unbound-var)) (ids (list (def 'g (lam '(y y) (v 'y))))))
-              '(unbound-var)
+(check-equal? (filter (lambda (r) (eq? r 'duplicate-param)) (ids (list (def 'g (lam '(y y) (v 'y))))))
+              '(duplicate-param)
               "duplicate params in a define's lambda are reported")
 
 ;; ---- arity-mismatch ----

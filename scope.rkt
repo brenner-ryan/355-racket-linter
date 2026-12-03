@@ -298,7 +298,7 @@
   (define seen '())
   (append-map (lambda (p)
                 (cond [(memq p seen)
-                       (list (warn 'unbound-var loc "~a is a duplicate parameter name" p))]
+                       (list (warn 'duplicate-param loc "~a is a duplicate parameter name" p))]
                       [else (set! seen (cons p seen)) '()]))
               params))
 ;; ---------------------------------------------------------------------------
