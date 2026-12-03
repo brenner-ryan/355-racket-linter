@@ -47,8 +47,12 @@
 ;;   arity   param count if the name is bound to a lambda by a define, else #f
 ;;   def?    #t for a define (as opposed to a lambda param)
 ;;   refs    for a define: the other defines its value mentions (call-graph edges)
+;;   lambda-params: for a define whose value is a lambda, the list of param symbols
+;;   tentative-shadow-warnings: for a define whose value is a lambda, tentative shadowing warnings for params
 (struct binding (name loc [used? #:mutable] [arity #:mutable]
-                      [def? #:auto #:mutable] [refs #:auto #:mutable])
+                      [def? #:auto #:mutable] [refs #:auto #:mutable]
+                      [lambda-params #:auto #:mutable]
+                      [tentative-shadow-warnings #:auto #:mutable])
   #:auto-value #f)
 
 ;; extend : env (listof binding) -> env
@@ -57,45 +61,19 @@
   (for/fold ([e env]) ([b (in-list bindings)])
     (hash-set e (binding-name b) b)))
 
-;; A fixed set of common Racket names, so that (display x) is not unbound. It is
-;; a literal list on purpose: the result must not depend on the file system or
-;; on which namespace the linter happens to run in.
+;; A fixed set of common Racket names, so that (display x) is not unbound.
+;; Built by querying the racket module's exports (all phases, value and syntax
+;; names). This is deterministic for a given Racket version.
 (define racket-builtins
-  (apply seteq
-         '(+ - * / = < > <= >= abs add1 sub1 quotient remainder modulo min max
-           gcd lcm expt sqrt exp log sin cos tan atan floor ceiling round
-           truncate number? integer? exact-integer? real? zero? positive?
-           negative? even? odd? exact->inexact inexact->exact exact inexact
-           random pi
-           number->string string->number
-           car cdr cons list caar cadr cdar cddr caddr cdddr cadddr
-           first second third fourth fifth rest last empty empty? null null?
-           pair? list? list* not eq? eqv? equal? boolean? procedure? true false
-           map filter foldl foldr apply length append reverse list-ref
-           list-tail member memq memv assoc assq assv remove remove* andmap
-           ormap for-each build-list take drop sort remove-duplicates
-           filter-map append-map flatten range count argmin argmax findf
-           index-of add-between
-           string? string-append string-length substring string=? string<?
-           string>? string-ci=? string-upcase string-downcase string->list
-           list->string string->symbol symbol->string symbol? string-join
-           string-split string-trim string-contains? string-prefix?
-           string-suffix? string-ref make-string string string-copy
-           string-replace
-           char? char->integer integer->char char=? char<? char-upcase
-           char-downcase char-alphabetic? char-numeric? char-whitespace?
-           vector vector? make-vector vector-ref vector-set! vector-length
-           vector->list list->vector vector-fill! vector-map vector-copy
-           hash hash-ref hash-set hash-set! hash-has-key? hash-remove
-           hash-remove! hash-keys hash-values hash-count make-hash make-hasheq
-           make-immutable-hash hash? hash-update hash-for-each hash->list
-           box unbox set-box! box?
-           display displayln newline write writeln print printf fprintf
-           format eprintf read read-line current-output-port
-           current-error-port
-           void void? error raise values call-with-values call/cc
-           call-with-current-continuation identity const curry compose
-           exit gensym)))
+  (let ()
+    (dynamic-require 'racket #f)
+    (define-values (vals syms) (module->exports 'racket))
+    (define (extract-names exports)
+      (apply append
+             (map (lambda (phase-group)
+                    (map (lambda (e) (car e)) (cdr phase-group)))
+                  exports)))
+    (apply seteq (append (extract-names vals) (extract-names syms)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers for building diagnostics and bindings
@@ -137,7 +115,6 @@
   (define groups (box '()))
   (parameterize ([pending groups])
     (define ds (walk-forms program env))
-    (unused-diagnostics tops '(main))
     (append ds (resolve-unused (reverse (unbox groups))))))
 
 ;; walk : ast env -> (listof diagnostic)
@@ -166,6 +143,36 @@
                   [_ (walk f env)]))
               forms))
 
+;; cancel-tentative-shadow-warnings : binding (listof ast) env -> void
+;; When a define with lambda params is called, check if any arg is an ast-var
+;; with the same name as the param at that position, referring to an outer binding.
+;; If so, remove the tentative shadowing warning for that param.
+(define (cancel-tentative-shadow-warnings define-binding args env)
+  (define tentative (binding-tentative-shadow-warnings define-binding))
+  (when (and tentative (not (null? tentative)))
+    (define lambda-params (binding-lambda-params define-binding))
+    (define remaining
+      (for/list ([diag (in-list tentative)])
+        (define msg (diagnostic-message diag))
+        (define param-name (string->symbol (car (regexp-match #rx"^([^ ]+)" msg))))
+        (define param-idx (for/first ([p (in-list lambda-params)] [i (in-naturals)] #:when (eq? p param-name)) i))
+        (define should-cancel
+          (and param-idx
+               (< param-idx (length args))
+               (let ([arg (list-ref args param-idx)])
+                 (and (ast-var? arg)
+                      (eq? (ast-var-name arg) param-name)
+                      (hash-has-key? env param-name)))))
+        (if should-cancel
+            #f
+            diag)))
+    (set-binding-tentative-shadow-warnings! define-binding (filter identity remaining))))
+
+;; collect-tentative-shadow-warnings : (listof binding) -> (listof diagnostic)
+;; Collect any remaining tentative shadowing warnings from the given define bindings.
+(define (collect-tentative-shadow-warnings dbinds)
+  (apply append (filter (lambda (x) (not (eq? x #f))) (map (lambda (b) (binding-tentative-shadow-warnings b)) dbinds))))
+
 ;; current-owner : the define whose value is being walked, or #f at the top level
 ;; or inside a let-style lambda that is not in any define.
 (define current-owner (make-parameter #f))
@@ -175,7 +182,11 @@
 ;; inside this value are recorded as call-graph edges, not as uses (see
 ;; unused-var below), so the owner is set while the value is walked.
 (define (walk-define b value env)
-  (parameterize ([current-owner b]) (walk value env)))
+  (parameterize ([current-owner b])
+    (define ds (walk value env))
+    (when (ast-lambda? value)
+      (set-binding-lambda-params! b (ast-lambda-params value)))
+    ds))
 
 ;; note-use! : binding -> void
 ;; A mention of a define from inside another define is an edge in the call
@@ -215,21 +226,38 @@
     [(ast-lambda params body _)
      (append arity-ds
              (walk-all args env)
-             (walk-lambda params body loc env #t))]
+             (walk-lambda params body loc env #t args))]
+    [(ast-var name _)
+     (define b (hash-ref env name #f))
+     (when (and b (binding-def? b) (binding-lambda-params b))
+       (cancel-tentative-shadow-warnings b args env))
+     (append arity-ds (walk fn env) (walk-all args env))]
     [_ (append arity-ds (walk fn env) (walk-all args env))]))
 
-;; walk-lambda : (listof symbol) ast loc env boolean -> (listof diagnostic)
+;; walk-lambda : (listof symbol) ast loc env boolean (or (listof ast) #f) -> (listof diagnostic)
 ;; `bloc` is the loc of whatever binds the params: the lambda, or for a
 ;; let-style lambda the call. `let?` means the lambda is applied right away.
-(define (walk-lambda params body bloc env let?)
+;; `inits` is the list of init expressions for let-style bindings (parallel to params).
+(define (walk-lambda params body bloc env let? [inits #f])
   (define forms (if (ast-begin? body) (ast-begin-exprs body) (list body)))
   (define pbinds (for/list ([p (in-list params)]) (binding p bloc #f #f)))
   (define dbinds (define-bindings (filter ast-define? forms)))
   (define with-params (extend env pbinds))
   (define inner (extend with-params dbinds))
-  (append (shadow-diagnostics pbinds env)
+  (define owner (current-owner))
+  (define pbind-diags
+    (if (and owner (binding-def? owner) (not let?))
+        (let ([tentative (shadow-diagnostics pbinds env inits)])
+          (when (not (null? tentative))
+            (set-binding-tentative-shadow-warnings! owner tentative))
+          '())
+        (shadow-diagnostics pbinds env inits)))
+  (append pbind-diags
           (shadow-diagnostics dbinds with-params)
-          (walk-forms forms inner)
+          (duplicate-param-diagnostics params bloc)
+          (parameterize ([current-owner #f])
+            (walk-forms forms inner))
+          (collect-tentative-shadow-warnings dbinds)
           (unused-diagnostics (append (if let? pbinds '()) dbinds) '())))
 
 ;; ---------------------------------------------------------------------------
@@ -308,14 +336,29 @@
 ;; handled here since top-level bindings are never checked against themselves.
 ;; ---------------------------------------------------------------------------
 
-;; shadow-diagnostics : (listof binding) env -> (listof diagnostic)
+;; shadow-diagnostics : (listof binding) env (or (listof ast) #f) -> (listof diagnostic)
 ;; `outer` is the environment before these bindings were added.
-(define (shadow-diagnostics bindings outer)
+;; `inits` is a list of init expressions parallel to bindings (for let-style bindings).
+;; When an init is a variable reference with the same name as the binding, no warning.
+(define (shadow-diagnostics bindings outer [inits #f])
   (for/list ([b (in-list bindings)]
+             [init (in-list (or inits (make-list (length bindings) #f)))]
              #:when (hash-has-key? outer (binding-name b))
-             #:unless (eq? (binding-name b) '_))
+             #:unless (eq? (binding-name b) '_)
+             #:unless (and init (ast-var? init)
+                           (eq? (ast-var-name init) (binding-name b))))
     (warn 'shadowing (binding-loc b)
           "~a shadows an outer binding of ~a" (binding-name b) (binding-name b))))
+
+;; duplicate-param-diagnostics : (listof symbol) loc -> (listof diagnostic)
+;; Report any duplicate names in the param list.
+(define (duplicate-param-diagnostics params loc)
+  (define seen '())
+  (append-map (lambda (p)
+                (cond [(memq p seen)
+                       (list (warn 'duplicate-param loc "~a is a duplicate parameter name" p))]
+                      [else (set! seen (cons p seen)) '()]))
+              params))
 ;; ---------------------------------------------------------------------------
 ;; arity-mismatch
 ;;
