@@ -111,7 +111,6 @@
   (define groups (box '()))
   (parameterize ([pending groups])
     (define ds (walk-forms program env))
-    (unused-diagnostics tops '(main))
     (append ds (resolve-unused (reverse (unbox groups))))))
 
 ;; walk : ast env -> (listof diagnostic)

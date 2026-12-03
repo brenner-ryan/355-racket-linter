@@ -27,9 +27,8 @@
 ;; ---- general ----
 (check-equal? (check-scope '()) '() "empty program has no diagnostics")
 (check-equal? (check-scope ex-program)
-              (list (diagnostic 'unbound-var 'warning "x is unbound" '(2 4))
-                    (diagnostic 'unused-var 'warning "y is defined but never used" '(1 0)))
-              "the sample program: x unbound, y unused")
+              (list (diagnostic 'unbound-var 'warning "x is unbound" '(2 4)))
+              "the sample program: x unbound, y unused (top-level unused not reported)")
 (check-equal? (check-scope (list ex-multi-body-lambda)) '()
               "display is a builtin and x is used, so nothing to report")
 
@@ -84,17 +83,17 @@
 
 ;; ---- unused-var ----
 (check-equal? (check-scope (list ex-unused-define))
-              (list (diagnostic 'unused-var 'warning "y is defined but never used" '(1 0)))
-              "the sample unused define is reported at the define")
+              '()
+              "the sample unused define (top-level) is not reported")
 (check-equal? (ids (list (def 'y (n 5)) (call (v 'display) (v 'y)))) '()
               "a used top-level define is not reported")
 (check-equal? (ids (list (def 'loop (lam '(k) (call (v 'loop) (v 'k))))))
-              '(unused-var)
-              "a reference inside its own value does not count")
+              '()
+              "a reference inside its own value does not count (top-level)")
 (check-equal? (ids (list (def '_scratch (n 1)) (def 'main (lam '() (n 2))))) '()
               "_names and main are exempt")
-(check-equal? (ids (list (def 'a (n 1)) (def 'a (n 2)))) '(unused-var)
-              "a name defined twice and never used is reported once")
+(check-equal? (ids (list (def 'a (n 1)) (def 'a (n 2)))) '()
+              "a name defined twice and never used is not reported (top-level)")
 (check-equal? (ids (list (lam '() (seq (def 'tmp (n 1)) (n 2))))) '(unused-var)
               "an unused internal define warns")
 (check-equal? (ids (list (lam '() (seq (def 'tmp (n 1)) (v 'tmp))))) '()
@@ -112,6 +111,15 @@
               "a use inside a nested lambda counts as a use (closure)")
 (check-equal? (ids (list (def 'g (n 1)) (def 'f (lam '() (v 'g))) (call (v 'f)))) '()
               "a top-level define used only inside a function body counts")
+
+;; ---- top-level program with provide + module+ test (no unused warnings) ----
+(check-equal? (ids (list (def 'exported-fn (lam '(x) (v 'x))) (def 'unused-internal (n 1))))
+              '()
+              "top-level provide-style program: no unused warnings for top-level defines")
+
+;; ---- internal define still warns unused ----
+(check-equal? (ids (list (lam '() (seq (def 'internal-unused (n 1)) (n 2))))) '(unused-var)
+              "internal define still warns unused")
 
 ;; ---- shadowing ----
 (check-equal? (msgs (list (lam '(x) (lam '(x) (v 'x)))))
@@ -195,8 +203,8 @@
 (define (ev-od) ; ev? and od? call each other
   (list (def 'ev? (lam '(k) (call (v 'od?) (v 'k))) '(1 0))
         (def 'od? (lam '(k) (call (v 'ev?) (v 'k))) '(2 0))))
-(check-equal? (ids (ev-od)) '(unused-var unused-var)
-              "two defines that only call each other are both unused")
+(check-equal? (ids (ev-od)) '()
+              "two defines that only call each other are not unused (top-level)")
 (check-equal? (ids (append (ev-od) (list (call (v 'ev?) (n 1))))) '()
               "a top-level call to one of them makes both used")
 (check-equal? (ids (append (ev-od) (list (def 'main (lam '() (call (v 'od?) (n 1)))))))
@@ -204,5 +212,5 @@
               "main reaches them, so both are used")
 (check-equal? (ids (list (def 'helper (lam '() (n 1)) '(1 0))
                           (def 'dead (lam '() (call (v 'helper))) '(2 0))))
-              '(unused-var unused-var)
-              "a helper only called by an unused define is unused too")
+              '()
+              "a helper only called by an unused define is not unused (top-level)")
