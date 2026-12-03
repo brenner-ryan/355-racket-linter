@@ -152,6 +152,35 @@
               (list (diagnostic 'shadowing 'warning "xs shadows an outer binding of xs" '(3 4)))
               "let-style binding with different init (1) under outer xs still warns")
 
+;; ---- named-let shadowing and unused (issue #355) ----
+;; The parser desugars (let loop ([xs xs]) body) to:
+;; (define outer (lambda (xs) ((lambda () (begin (define loop (lambda (xs) body)) (loop xs))))))
+;; The inner lambda param 'xs' shadows outer 'xs' but init is the outer 'xs', so no shadow warning.
+;; The internal define 'loop' is used by the call (loop xs), so no unused warning.
+(define (named-let-ast)
+  (define loc '(1 0))
+  (define (v n [l loc]) (ast-var n l))
+  (define (n k) (ast-lit k loc))
+  (define (call f . args) (ast-call f args loc))
+  (define (lam params body) (ast-lambda params body loc))
+  (define (seq . es) (ast-begin es loc))
+  (define (def name value [l loc]) (ast-define name value l))
+  ;; loop body: (if (cons? xs) (loop (cdr xs)) 0) simplified to just use loop and xs
+  (define loop-body (seq (call (v 'loop) (call (v 'cdr) (v 'xs))) (n 0)))
+  (define loop-lambda (lam '(xs) loop-body))
+  (define middle-body (seq (def 'loop loop-lambda) (call (v 'loop) (v 'xs))))
+  (define middle-lambda (lam '() middle-body))
+  (define outer-lambda (lam '(xs) (call middle-lambda)))
+  (def 'outer outer-lambda))
+
+(check-equal? (check-scope (list (named-let-ast))) '()
+              "named-let [xs xs]: no shadow warning for inner xs, no unused warning for loop")
+
+;; Plain let control case: (let ([xs 1]) ...) under outer xs should still warn
+(check-equal? (check-scope (list (lam '(xs) (let1 'xs (n 1) (v 'xs) '(3 4)))))
+              (list (diagnostic 'shadowing 'warning "xs shadows an outer binding of xs" '(3 4)))
+              "plain let with different init (1) under outer xs still warns")
+
 ;; ---- duplicate params ----
 (check-equal? (ids (list (lam '(x x) (v 'x)))) '(duplicate-param)
               "duplicate param x is reported")

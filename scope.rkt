@@ -47,8 +47,12 @@
 ;;   arity   param count if the name is bound to a lambda by a define, else #f
 ;;   def?    #t for a define (as opposed to a lambda param)
 ;;   refs    for a define: the other defines its value mentions (call-graph edges)
+;;   lambda-params: for a define whose value is a lambda, the list of param symbols
+;;   tentative-shadow-warnings: for a define whose value is a lambda, tentative shadowing warnings for params
 (struct binding (name loc [used? #:mutable] [arity #:mutable]
-                      [def? #:auto #:mutable] [refs #:auto #:mutable])
+                      [def? #:auto #:mutable] [refs #:auto #:mutable]
+                      [lambda-params #:auto #:mutable]
+                      [tentative-shadow-warnings #:auto #:mutable])
   #:auto-value #f)
 
 ;; extend : env (listof binding) -> env
@@ -139,6 +143,36 @@
                   [_ (walk f env)]))
               forms))
 
+;; cancel-tentative-shadow-warnings : binding (listof ast) env -> void
+;; When a define with lambda params is called, check if any arg is an ast-var
+;; with the same name as the param at that position, referring to an outer binding.
+;; If so, remove the tentative shadowing warning for that param.
+(define (cancel-tentative-shadow-warnings define-binding args env)
+  (define tentative (binding-tentative-shadow-warnings define-binding))
+  (when (and tentative (not (null? tentative)))
+    (define lambda-params (binding-lambda-params define-binding))
+    (define remaining
+      (for/list ([diag (in-list tentative)])
+        (define msg (diagnostic-message diag))
+        (define param-name (string->symbol (car (regexp-match #rx"^([^ ]+)" msg))))
+        (define param-idx (for/first ([p (in-list lambda-params)] [i (in-naturals)] #:when (eq? p param-name)) i))
+        (define should-cancel
+          (and param-idx
+               (< param-idx (length args))
+               (let ([arg (list-ref args param-idx)])
+                 (and (ast-var? arg)
+                      (eq? (ast-var-name arg) param-name)
+                      (hash-has-key? env param-name)))))
+        (if should-cancel
+            #f
+            diag)))
+    (set-binding-tentative-shadow-warnings! define-binding (filter identity remaining))))
+
+;; collect-tentative-shadow-warnings : (listof binding) -> (listof diagnostic)
+;; Collect any remaining tentative shadowing warnings from the given define bindings.
+(define (collect-tentative-shadow-warnings dbinds)
+  (apply append (filter (lambda (x) (not (eq? x #f))) (map (lambda (b) (binding-tentative-shadow-warnings b)) dbinds))))
+
 ;; current-owner : the define whose value is being walked, or #f at the top level
 ;; or inside a let-style lambda that is not in any define.
 (define current-owner (make-parameter #f))
@@ -148,7 +182,11 @@
 ;; inside this value are recorded as call-graph edges, not as uses (see
 ;; unused-var below), so the owner is set while the value is walked.
 (define (walk-define b value env)
-  (parameterize ([current-owner b]) (walk value env)))
+  (parameterize ([current-owner b])
+    (define ds (walk value env))
+    (when (ast-lambda? value)
+      (set-binding-lambda-params! b (ast-lambda-params value)))
+    ds))
 
 ;; note-use! : binding -> void
 ;; A mention of a define from inside another define is an edge in the call
@@ -189,6 +227,11 @@
      (append arity-ds
              (walk-all args env)
              (walk-lambda params body loc env #t args))]
+    [(ast-var name _)
+     (define b (hash-ref env name #f))
+     (when (and b (binding-def? b) (binding-lambda-params b))
+       (cancel-tentative-shadow-warnings b args env))
+     (append arity-ds (walk fn env) (walk-all args env))]
     [_ (append arity-ds (walk fn env) (walk-all args env))]))
 
 ;; walk-lambda : (listof symbol) ast loc env boolean (or (listof ast) #f) -> (listof diagnostic)
@@ -201,10 +244,20 @@
   (define dbinds (define-bindings (filter ast-define? forms)))
   (define with-params (extend env pbinds))
   (define inner (extend with-params dbinds))
-  (append (shadow-diagnostics pbinds env inits)
+  (define owner (current-owner))
+  (define pbind-diags
+    (if (and owner (binding-def? owner) (not let?))
+        (let ([tentative (shadow-diagnostics pbinds env inits)])
+          (when (not (null? tentative))
+            (set-binding-tentative-shadow-warnings! owner tentative))
+          '())
+        (shadow-diagnostics pbinds env inits)))
+  (append pbind-diags
           (shadow-diagnostics dbinds with-params)
           (duplicate-param-diagnostics params bloc)
-          (walk-forms forms inner)
+          (parameterize ([current-owner #f])
+            (walk-forms forms inner))
+          (collect-tentative-shadow-warnings dbinds)
           (unused-diagnostics (append (if let? pbinds '()) dbinds) '())))
 
 ;; ---------------------------------------------------------------------------
