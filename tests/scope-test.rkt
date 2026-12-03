@@ -135,11 +135,22 @@
               "an internal define that hides a param shadows")
 (check-equal? (check-scope (list (lam '(x) (let1 'x (n 1) (v 'x) '(3 4)))))
               (list (diagnostic 'shadowing 'warning "x shadows an outer binding of x" '(3 4)))
-              "a let-style binding is reported at the call")
-(check-equal? (ids (list (lam '(_) (lam '(_) (n 1))))) '()
+              "a let-style binding with different init shadows")
+(check-equal? (ids (list (lam '(_ ) (lam '(_ ) (n 1))))) '()
               "a bare _ never counts as shadowing")
 (check-equal? (ids (list (def 'a (n 1)) (def 'a (n 2)) (v 'a))) '()
               "defining a top-level name twice is not shadowing")
+
+;; ---- shadowing: same-name init (Yohann c) ----
+(check-equal? (ids (list (lam '(xs) (let1 'xs (v 'xs) (v 'xs))))) '()
+              "let-style binding with same-name init (xs xs) does not shadow")
+(check-equal? (ids (list (lam '(x) (let1 'x (v 'x) (v 'x))))) '()
+              "let-style binding with same-name init (x x) does not shadow")
+(check-equal? (ids (list (lam '(outer) (let1 'inner (v 'outer) (v 'inner))))) '()
+              "let-style binding with different-name init does not shadow outer")
+(check-equal? (check-scope (list (lam '(xs) (let1 'xs (n 1) (v 'xs) '(3 4)))))
+              (list (diagnostic 'shadowing 'warning "xs shadows an outer binding of xs" '(3 4)))
+              "let-style binding with different init (1) under outer xs still warns")
 
 ;; ---- duplicate params ----
 (check-equal? (ids (list (lam '(x x) (v 'x)))) '(duplicate-param)

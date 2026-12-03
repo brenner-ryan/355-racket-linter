@@ -188,19 +188,20 @@
     [(ast-lambda params body _)
      (append arity-ds
              (walk-all args env)
-             (walk-lambda params body loc env #t))]
+             (walk-lambda params body loc env #t args))]
     [_ (append arity-ds (walk fn env) (walk-all args env))]))
 
-;; walk-lambda : (listof symbol) ast loc env boolean -> (listof diagnostic)
+;; walk-lambda : (listof symbol) ast loc env boolean (or (listof ast) #f) -> (listof diagnostic)
 ;; `bloc` is the loc of whatever binds the params: the lambda, or for a
 ;; let-style lambda the call. `let?` means the lambda is applied right away.
-(define (walk-lambda params body bloc env let?)
+;; `inits` is the list of init expressions for let-style bindings (parallel to params).
+(define (walk-lambda params body bloc env let? [inits #f])
   (define forms (if (ast-begin? body) (ast-begin-exprs body) (list body)))
   (define pbinds (for/list ([p (in-list params)]) (binding p bloc #f #f)))
   (define dbinds (define-bindings (filter ast-define? forms)))
   (define with-params (extend env pbinds))
   (define inner (extend with-params dbinds))
-  (append (shadow-diagnostics pbinds env)
+  (append (shadow-diagnostics pbinds env inits)
           (shadow-diagnostics dbinds with-params)
           (duplicate-param-diagnostics params bloc)
           (walk-forms forms inner)
@@ -282,12 +283,17 @@
 ;; handled here since top-level bindings are never checked against themselves.
 ;; ---------------------------------------------------------------------------
 
-;; shadow-diagnostics : (listof binding) env -> (listof diagnostic)
+;; shadow-diagnostics : (listof binding) env (or (listof ast) #f) -> (listof diagnostic)
 ;; `outer` is the environment before these bindings were added.
-(define (shadow-diagnostics bindings outer)
+;; `inits` is a list of init expressions parallel to bindings (for let-style bindings).
+;; When an init is a variable reference with the same name as the binding, no warning.
+(define (shadow-diagnostics bindings outer [inits #f])
   (for/list ([b (in-list bindings)]
+             [init (in-list (or inits (make-list (length bindings) #f)))]
              #:when (hash-has-key? outer (binding-name b))
-             #:unless (eq? (binding-name b) '_))
+             #:unless (eq? (binding-name b) '_)
+             #:unless (and init (ast-var? init)
+                           (eq? (ast-var-name init) (binding-name b))))
     (warn 'shadowing (binding-loc b)
           "~a shadows an outer binding of ~a" (binding-name b) (binding-name b))))
 
