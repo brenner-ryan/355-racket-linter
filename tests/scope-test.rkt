@@ -40,6 +40,10 @@
               "both h and z are free in (h z)")
 (check-equal? (ids (list (call (v '+) (n 1) (n 2)))) '()
               "builtin + is not unbound")
+(check-equal? (ids (list (call (v 'exn:fail?) (n 1)))) '()
+              "exn:fail? builtin is not unbound")
+(check-equal? (ids (list (call (v 'exn:break?) (n 1)))) '()
+              "exn:break? builtin is not unbound")
 (check-equal? (ids (list (def 'a (n 1)) (call (v 'list) (v 'a)))) '()
               "a top-level define is in scope")
 (check-equal? (ids (list (def 'f (lam '() (call (v 'g))))
@@ -61,6 +65,22 @@
 (check-equal? (ids (list (lam '() (seq (call (v 'later)) (def 'later (lam '() (n 1)))))))
               '()
               "internal defines are all bound before the body runs (letrec*)")
+
+;; ---- explicit builtin checks (issue #16, #18) ----
+(check-equal? (ids (list (call (v 'sqr) (n 2)))) '()
+              "sqr is a builtin")
+(check-equal? (ids (list (call (v 'cons?) (n 1)))) '()
+              "cons? is a builtin")
+(check-equal? (ids (list (call (v 'symbol=?) (n 1) (n 2)))) '()
+              "symbol=? is a builtin")
+(check-equal? (ids (list (call (v 'string-append*) (n "a") (n "b")))) '()
+              "string-append* is a builtin")
+(check-equal? (ids (list (call (v 'exn:fail?) (n 1)))) '()
+              "exn:fail? is a builtin")
+(check-equal? (ids (list (call (v 'with-handlers) (v 'handlers) (v 'body)))) '(unbound-var unbound-var)
+              "with-handlers is a builtin; only its args are unbound")
+(check-equal? (ids (list (call (v 'parameterize) (v 'bindings) (v 'body)))) '(unbound-var unbound-var)
+              "parameterize is a builtin; only its args are unbound")
 
 ;; ---- unused-var ----
 (check-equal? (check-scope (list ex-unused-define))
@@ -113,6 +133,15 @@
 (check-equal? (ids (list (def 'a (n 1)) (def 'a (n 2)) (v 'a))) '()
               "defining a top-level name twice is not shadowing")
 
+;; ---- duplicate params ----
+(check-equal? (ids (list (lam '(x x) (v 'x)))) '(unbound-var)
+              "duplicate param x is reported")
+(check-equal? (ids (list (lam '(x y x) (v 'x)))) '(unbound-var)
+              "the second x is a duplicate")
+(check-equal? (filter (lambda (r) (eq? r 'unbound-var)) (ids (list (def 'g (lam '(y y) (v 'y))))))
+              '(unbound-var)
+              "duplicate params in a define's lambda are reported")
+
 ;; ---- arity-mismatch ----
 ;; only the arity diagnostics, for tests where other checks also fire
 (define (arity-ids program)
@@ -145,7 +174,7 @@
 (check-equal? (ids (list (lam '(g) (call (v 'g) (n 1) (n 2))))) '()
               "calling a param is never reported")
 (check-equal? (ids (list (lam '() (seq (def 'h (lam '(a) (v 'a)))
-                                       (call (v 'h) (n 1) (n 2))))))
+                                        (call (v 'h) (n 1) (n 2))))))
               '(arity-mismatch)
               "an internal function define is checked too")
 (check-equal? (msgs (list (call (lam '(a b) (call (v '+) (v 'a) (v 'b))) (n 1))))
@@ -154,7 +183,7 @@
 (check-equal? (ids (list (call (lam '(a) (v 'a)) (n 1)))) '()
               "a literal lambda called correctly is fine")
 (check-equal? (ids (list (def 'f (lam '(a) (v 'a)))
-                         (call (v 'f) (call (v 'f) (n 1) (n 2)))))
+                          (call (v 'f) (call (v 'f) (n 1) (n 2)))))
               '(arity-mismatch)
               "an inner bad call is reported once")
 
@@ -174,6 +203,6 @@
               '()
               "main reaches them, so both are used")
 (check-equal? (ids (list (def 'helper (lam '() (n 1)) '(1 0))
-                         (def 'dead (lam '() (call (v 'helper))) '(2 0))))
+                          (def 'dead (lam '() (call (v 'helper))) '(2 0))))
               '(unused-var unused-var)
               "a helper only called by an unused define is unused too")

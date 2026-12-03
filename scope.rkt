@@ -57,45 +57,19 @@
   (for/fold ([e env]) ([b (in-list bindings)])
     (hash-set e (binding-name b) b)))
 
-;; A fixed set of common Racket names, so that (display x) is not unbound. It is
-;; a literal list on purpose: the result must not depend on the file system or
-;; on which namespace the linter happens to run in.
+;; A fixed set of common Racket names, so that (display x) is not unbound.
+;; Built by querying the racket module's exports (all phases, value and syntax
+;; names). This is deterministic for a given Racket version.
 (define racket-builtins
-  (apply seteq
-         '(+ - * / = < > <= >= abs add1 sub1 quotient remainder modulo min max
-           gcd lcm expt sqrt exp log sin cos tan atan floor ceiling round
-           truncate number? integer? exact-integer? real? zero? positive?
-           negative? even? odd? exact->inexact inexact->exact exact inexact
-           random pi
-           number->string string->number
-           car cdr cons list caar cadr cdar cddr caddr cdddr cadddr
-           first second third fourth fifth rest last empty empty? null null?
-           pair? list? list* not eq? eqv? equal? boolean? procedure? true false
-           map filter foldl foldr apply length append reverse list-ref
-           list-tail member memq memv assoc assq assv remove remove* andmap
-           ormap for-each build-list take drop sort remove-duplicates
-           filter-map append-map flatten range count argmin argmax findf
-           index-of add-between
-           string? string-append string-length substring string=? string<?
-           string>? string-ci=? string-upcase string-downcase string->list
-           list->string string->symbol symbol->string symbol? string-join
-           string-split string-trim string-contains? string-prefix?
-           string-suffix? string-ref make-string string string-copy
-           string-replace
-           char? char->integer integer->char char=? char<? char-upcase
-           char-downcase char-alphabetic? char-numeric? char-whitespace?
-           vector vector? make-vector vector-ref vector-set! vector-length
-           vector->list list->vector vector-fill! vector-map vector-copy
-           hash hash-ref hash-set hash-set! hash-has-key? hash-remove
-           hash-remove! hash-keys hash-values hash-count make-hash make-hasheq
-           make-immutable-hash hash? hash-update hash-for-each hash->list
-           box unbox set-box! box?
-           display displayln newline write writeln print printf fprintf
-           format eprintf read read-line current-output-port
-           current-error-port
-           void void? error raise values call-with-values call/cc
-           call-with-current-continuation identity const curry compose
-           exit gensym)))
+  (let ()
+    (dynamic-require 'racket #f)
+    (define-values (vals syms) (module->exports 'racket))
+    (define (extract-names exports)
+      (apply append
+             (map (lambda (phase-group)
+                    (map (lambda (e) (car e)) (cdr phase-group)))
+                  exports)))
+    (apply seteq (append (extract-names vals) (extract-names syms)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers for building diagnostics and bindings
@@ -229,6 +203,7 @@
   (define inner (extend with-params dbinds))
   (append (shadow-diagnostics pbinds env)
           (shadow-diagnostics dbinds with-params)
+          (duplicate-param-diagnostics params bloc)
           (walk-forms forms inner)
           (unused-diagnostics (append (if let? pbinds '()) dbinds) '())))
 
@@ -316,6 +291,16 @@
              #:unless (eq? (binding-name b) '_))
     (warn 'shadowing (binding-loc b)
           "~a shadows an outer binding of ~a" (binding-name b) (binding-name b))))
+
+;; duplicate-param-diagnostics : (listof symbol) loc -> (listof diagnostic)
+;; Report any duplicate names in the param list.
+(define (duplicate-param-diagnostics params loc)
+  (define seen '())
+  (append-map (lambda (p)
+                (cond [(memq p seen)
+                       (list (warn 'unbound-var loc "~a is a duplicate parameter name" p))]
+                      [else (set! seen (cons p seen)) '()]))
+              params))
 ;; ---------------------------------------------------------------------------
 ;; arity-mismatch
 ;;
