@@ -23,7 +23,24 @@
 
 ;; A rule is a function: ast-node -> (listof diagnostic)
 
+;; ---------------------------------------------------------------------------
+;; ast-children : ast -> (listof ast)
+;; Give back the boxes directly under this box.
+;; ---------------------------------------------------------------------------
+(define (ast-children node)
+  (match node
+    [(ast-var _ _)             '()]                   ; var: leaf, no children
+    [(ast-lit _ _)             '()]                   ; lit: leaf, no children
+    [(ast-call fn args _)      (cons fn args)]        ; call: the fn + every argument
+    [(ast-if test thn els _)   (list test thn els)]   ; if: the test + 2 results (then, else)
+    [(ast-lambda _ body _)     (list body)]           ; lambda: just its body (params are names, not boxes)
+    [(ast-begin exprs _)       exprs]                 ; begin: all its exprs (already a list)
+    [(ast-define _ value _)    (list value)]))        ; define: just its value (name is a symbol, not a box)
+
+;; ---------------------------------------------------------------------------
 ;; run-rules : (listof rule) (listof ast) -> (listof diagnostic)
 ;; Apply every rule at every node of every top-level form.
+;; ---------------------------------------------------------------------------
 (define (run-rules rules program)
   (error 'run-rules "not implemented yet — Eni (rules.rkt)"))
+
