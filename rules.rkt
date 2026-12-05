@@ -41,6 +41,10 @@
 ;; run-rules : (listof rule) (listof ast) -> (listof diagnostic)
 ;; Apply every rule at every node of every top-level form.
 ;; ---------------------------------------------------------------------------
+
+(define (all_nodes node)
+  (cons node(append_map all_nodes(ast_children node))))
+
 (define (run-rules rules program)
   (error 'run-rules "not implemented yet — Eni (rules.rkt)"))
 
