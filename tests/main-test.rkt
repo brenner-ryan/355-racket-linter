@@ -4,7 +4,8 @@
 
 (require rackunit
          "../common.rkt"
-         "../main.rkt")
+         "../main.rkt"
+         "../examples/sample-asts.rkt")
 
 ;; --- format-diagnostic -----------------------------------------------------
 
@@ -84,6 +85,15 @@
   (check-equal? (filter-disabled '(no-such-rule) ds) ds
                 "an id nothing reports changes nothing"))
 
+;; --- lint-program on the example ASTs, with Ryan's real check-scope ---------
+;;   (define y 5)      <- line 1: y is never used
+;;   (if x #t #f)      <- line 2: x is never defined
+
+(check-equal? (map (λ (d) (format-diagnostic "ex-program" d)) (lint-program ex-program))
+              '("ex-program:1:0: warning: y is defined but never used  [unused-var]"
+                "ex-program:2:4: warning: x is unbound  [unbound-var]")
+              "the real pipeline finds both planted problems in ex-program, in order")
+
 ;; --- run-files: printing, error isolation, exit code ------------------------
 
 (define (fake-lint file)
@@ -118,8 +128,7 @@
 (let* ([code #f]
        [out (with-output-to-string
               (λ () (set! code (run-files '("warn.rkt") #:lint fake-lint #:disabled '(a)))))])
-  (check-equal? out "warn.rkt:2:1: warning: m  [b]
-" "disabled id is not printed")
+  (check-equal? out "warn.rkt:2:1: warning: m  [b]\n" "disabled id is not printed")
   (check-equal? code 1 "the remaining warning still sets exit 1"))
 
 (let* ([code #f]
