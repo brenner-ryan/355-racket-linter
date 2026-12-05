@@ -1,0 +1,1 @@
+unused-bad.rkt:3:0: warning: tax-rate is defined but never used  [unused-var]

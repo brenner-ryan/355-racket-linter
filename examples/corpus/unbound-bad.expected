@@ -1,0 +1,1 @@
+unbound-bad.rkt:4:8: warning: radius is unbound  [unbound-var]
