@@ -82,9 +82,12 @@
 (define (lint-program program [rules default-rules]
                       #:scope [scope check-scope]
                       #:style [style run-rules])
+  ;; With no rules there is nothing for the style pass to do, so it is not
+  ;; called. Same result as running zero rules, and it lets the linter run
+  ;; end to end while rules.rkt is still a stub.
   (sort-diagnostics
    (append (scope program)
-           (style rules program))))
+           (if (null? rules) '() (style rules program)))))
 
 ;; lint-file : path [(listof rule)] -> (listof diagnostic)
 (define (lint-file path [rules default-rules])

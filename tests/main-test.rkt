@@ -4,7 +4,8 @@
 
 (require rackunit
          "../common.rkt"
-         "../main.rkt")
+         "../main.rkt"
+         "../examples/sample-asts.rkt")
 
 ;; --- format-diagnostic -----------------------------------------------------
 
@@ -57,7 +58,7 @@
 
 ;; --- lint-program: merges scope + style results, then sorts ----------------
 
-(let ([out (lint-program '()
+(let ([out (lint-program '() (list 'some-rule)
                          #:scope (λ (prog) (list (d 9 0 'scope-late) (d 1 0 'scope-early)))
                          #:style (λ (rules prog) (list (d 5 0 'style-mid) (d #f #f 'style-noloc))))])
   (check-equal? (map diagnostic-rule-id out)
@@ -65,6 +66,21 @@
                 "both sources kept, merged in location order"))
 
 (check-equal? (lint-program '() #:scope (λ (p) '()) #:style (λ (r p) '())) '())
+
+(check-equal? (lint-program '()
+                            #:scope (λ (p) '())
+                            #:style (λ (r p) (error 'run-rules "not implemented yet")))
+              '()
+              "with no rules the style pass is skipped, so a stub run-rules can't crash it")
+
+;; --- lint-program on the example ASTs, with Ryan's real check-scope ---------
+;;   (define y 5)      <- line 1: y is never used
+;;   (if x #t #f)      <- line 2: x is never defined
+
+(check-equal? (map (λ (d) (format-diagnostic "ex-program" d)) (lint-program ex-program))
+              '("ex-program:1:0: warning: y is defined but never used  [unused-var]"
+                "ex-program:2:4: warning: x is unbound  [unbound-var]")
+              "the real pipeline finds both planted problems in ex-program, in order")
 
 ;; --- run-files: printing, error isolation, exit code ------------------------
 
