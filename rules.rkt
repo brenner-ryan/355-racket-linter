@@ -19,7 +19,7 @@
 
 (require "common.rkt")
 
-(provide run-rules)
+(provide run-rules Rule-list)
 
 ;; A rule is a function: ast-node -> (listof diagnostic)
 
@@ -37,14 +37,37 @@
     [(ast-begin exprs _)       exprs]                 ; begin: all its exprs (already a list)
     [(ast-define _ value _)    (list value)]))        ; define: just its value (name is a symbol, not a box)
 
+
+(define (all-nodes node)
+  (cons node(append-map all-nodes(ast-children node))))
+
 ;; ---------------------------------------------------------------------------
 ;; run-rules : (listof rule) (listof ast) -> (listof diagnostic)
 ;; Apply every rule at every node of every top-level form.
+;; check-node : ast -> (listof diagnostic)
+;; Try every rule on one node and join their warnings.
+;; every node from every tree in the program, in one flat list
+;; check each node, join all warnings into one list
 ;; ---------------------------------------------------------------------------
-
-(define (all_nodes node)
-  (cons node(append_map all_nodes(ast_children node))))
-
 (define (run-rules rules program)
-  (error 'run-rules "not implemented yet — Eni (rules.rkt)"))
+(define (check-node node)
+  (append-map (lambda (rule) (rule node)) rules))
+  (define nodes-to-check(append-map all-nodes program))
+  (append-map check-node nodes-to-check))
 
+; Rule 1: if true false 
+; (if x #t #f)  ->  x
+(define (rule-if-true-false node)
+  (match node[(ast-if _ (ast-lit #t _) (ast-lit #f _) loc)
+              (list (diagnostic 'if-true-false 'warning "(if x #t #f) can be simplified to x" loc))]
+    [_ '()]))
+
+; Rule 2: (if x #f #t)-> not x 
+(define (rule-if-false-true node)
+  (match node[(ast-if _ (ast-lit #f _) (ast-lit #t _) loc)
+              (list (diagnostic 'if-false-true 'warning "(if x #f #t) can be simplified to (not x)" loc))]
+    [_ '()]))
+;adding list of rules
+(define Rule-list
+  (list rule-if-true-false
+        rule-if-false-true))
