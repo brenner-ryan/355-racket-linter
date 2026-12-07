@@ -4,8 +4,7 @@
 
 (require rackunit
          "../common.rkt"
-         "../main.rkt"
-         "../examples/sample-asts.rkt")
+         "../main.rkt")
 
 ;; --- format-diagnostic -----------------------------------------------------
 
@@ -85,14 +84,31 @@
   (check-equal? (filter-disabled '(no-such-rule) ds) ds
                 "an id nothing reports changes nothing"))
 
-;; --- lint-program on the example ASTs, with Ryan's real check-scope ---------
-;;   (define y 5)      <- line 1: y is never used
-;;   (if x #t #f)      <- line 2: x is never defined
+;; --- lint-program end to end, with Ryan's real check-scope -------------------
+;;   (define (f)        <- line 1
+;;     (define y 5)     <- line 2: y is never used
+;;     (if x #t #f))    <- line 3: x is never defined
+;;   (f)                <- line 4
+;; y is an internal define on purpose: unused top-level defines are not
+;; reported (#19, decided in #21), but unused internal ones always are.
 
-(check-equal? (map (λ (d) (format-diagnostic "ex-program" d)) (lint-program ex-program))
-              '("ex-program:1:0: warning: y is defined but never used  [unused-var]"
-                "ex-program:2:4: warning: x is unbound  [unbound-var]")
-              "the real pipeline finds both planted problems in ex-program, in order")
+(define pipeline-program
+  (list (ast-define 'f
+                    (ast-lambda '()
+                                (ast-begin (list (ast-define 'y (ast-lit 5 '(2 12)) '(2 2))
+                                                 (ast-if (ast-var 'x '(3 6))
+                                                         (ast-lit #t '(3 8))
+                                                         (ast-lit #f '(3 11))
+                                                         '(3 2)))
+                                           '(1 0))
+                                '(1 0))
+                    '(1 0))
+        (ast-call (ast-var 'f '(4 1)) '() '(4 0))))
+
+(check-equal? (map (λ (d) (format-diagnostic "prog" d)) (lint-program pipeline-program))
+              '("prog:2:2: warning: y is defined but never used  [unused-var]"
+                "prog:3:6: warning: x is unbound  [unbound-var]")
+              "the real pipeline finds both planted problems, in order")
 
 ;; --- run-files: printing, error isolation, exit code ------------------------
 
