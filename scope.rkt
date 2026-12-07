@@ -115,7 +115,12 @@
   (define groups (box '()))
   (parameterize ([pending groups])
     (define ds (walk-forms program env))
-    (append ds (resolve-unused (reverse (unbox groups))))))
+    ;; Top-level defines stash their params' shadowing warnings on the binding
+    ;; (same as internal defines), to be cancelled at a call site where the
+    ;; param is passed the outer binding. Collect whatever survived the walk.
+    (append ds
+            (collect-tentative-shadow-warnings tops)
+            (resolve-unused (reverse (unbox groups))))))
 
 ;; walk : ast env -> (listof diagnostic)
 (define (walk node env)
@@ -258,7 +263,23 @@
           (parameterize ([current-owner #f])
             (walk-forms forms inner))
           (collect-tentative-shadow-warnings dbinds)
-          (unused-diagnostics (append (if let? pbinds '()) dbinds) '())))
+          ;; Dedupe param bindings by name before the unused check: a duplicate
+          ;; param (e.g. (lambda (a a) ...)) makes two bindings with one name,
+          ;; and only the one actually in scope (the last) can be marked used.
+          ;; The duplicate is reported by duplicate-param-diagnostics, so don't
+          ;; also flag it as unused. Keep the last binding per name, matching
+          ;; what `extend` put in the environment.
+          (unused-diagnostics (append (if let? (dedupe-bindings-by-name pbinds) '()) dbinds) '())))
+
+;; dedupe-bindings-by-name : (listof binding) -> (listof binding)
+;; Keep one binding per name, the last occurrence, which is the one `extend`
+;; leaves in the environment (so it is the one a use can mark).
+(define (dedupe-bindings-by-name bindings)
+  (define last-by-name
+    (for/fold ([h (hasheq)]) ([b (in-list bindings)])
+      (hash-set h (binding-name b) b)))
+  (for/list ([b (in-list bindings)] #:when (eq? b (hash-ref last-by-name (binding-name b))))
+    b))
 
 ;; ---------------------------------------------------------------------------
 ;; unused-var
@@ -351,12 +372,15 @@
           "~a shadows an outer binding of ~a" (binding-name b) (binding-name b))))
 
 ;; duplicate-param-diagnostics : (listof symbol) loc -> (listof diagnostic)
-;; Report any duplicate names in the param list.
+;; Report any duplicate names in the param list. Racket rejects a lambda with
+;; duplicate formals outright, so this is an 'error, not a 'warning.
 (define (duplicate-param-diagnostics params loc)
   (define seen '())
   (append-map (lambda (p)
                 (cond [(memq p seen)
-                       (list (warn 'duplicate-param loc "~a is a duplicate parameter name" p))]
+                       (list (diagnostic 'duplicate-param 'error
+                                         (format "~a is a duplicate parameter name" p)
+                                         loc))]
                       [else (set! seen (cons p seen)) '()]))
               params))
 ;; ---------------------------------------------------------------------------
