@@ -1,9 +1,10 @@
 #lang racket
 ;; tests/main-test.rkt — Drew's tests for main.rkt reporting.
-;; Formatting, sort order, and exit behavior.
+;; Formatting, sort order, exit behavior, parse errors, and contracts.
 
 (require rackunit
          "../common.rkt"
+         "../parse.rkt"
          "../main.rkt")
 
 ;; --- format-diagnostic -----------------------------------------------------
@@ -57,7 +58,7 @@
 
 ;; --- lint-program: merges scope + style results, then sorts ----------------
 
-(let ([out (lint-program '() (list 'some-rule)
+(let ([out (lint-program '() (list (λ (node) '()))
                          #:scope (λ (prog) (list (d 9 0 'scope-late) (d 1 0 'scope-early)))
                          #:style (λ (rules prog) (list (d 5 0 'style-mid) (d #f #f 'style-noloc))))])
   (check-equal? (map diagnostic-rule-id out)
@@ -66,7 +67,7 @@
 
 (check-equal? (lint-program '() #:scope (λ (p) '()) #:style (λ (r p) '())) '())
 
-(check-equal? (lint-program '()
+(check-equal? (lint-program '() '()
                             #:scope (λ (p) '())
                             #:style (λ (r p) (error 'run-rules "not implemented yet")))
               '()
@@ -91,6 +92,8 @@
 ;;   (f)                <- line 4
 ;; y is an internal define on purpose: unused top-level defines are not
 ;; reported (#19, decided in #21), but unused internal ones always are.
+;; The rule list is '() on purpose too: this checks the scope half only, so it
+;; stays true once Eni's rules are switched on (they would also flag the if).
 
 (define pipeline-program
   (list (ast-define 'f
@@ -105,7 +108,7 @@
                     '(1 0))
         (ast-call (ast-var 'f '(4 1)) '() '(4 0))))
 
-(check-equal? (map (λ (d) (format-diagnostic "prog" d)) (lint-program pipeline-program))
+(check-equal? (map (λ (d) (format-diagnostic "prog" d)) (lint-program pipeline-program '()))
               '("prog:2:2: warning: y is defined but never used  [unused-var]"
                 "prog:3:6: warning: x is unbound  [unbound-var]")
               "the real pipeline finds both planted problems, in order")
@@ -152,3 +155,61 @@
               (λ () (set! code (run-files '("warn.rkt") #:lint fake-lint #:disabled '(a b)))))])
   (check-equal? out "")
   (check-equal? code 0 "every warning disabled means a clean exit"))
+
+;; a --disable id that matches nothing is probably a typo, so it gets a note
+(let* ([err (open-output-string)]
+       [out (with-output-to-string
+              (λ () (parameterize ([current-error-port err])
+                      (run-files '("warn.rkt") #:lint fake-lint #:disabled '(a unused)))))])
+  (check-equal? out "warn.rkt:2:1: warning: m  [b]\n")
+  (check-equal? (get-output-string err)
+                "linter: note: --disable unused matched no warnings; check the rule id spelling\n"
+                "only the id that matched nothing gets a note"))
+
+;; --- format-error: parse errors are printed at their location ---------------
+
+(define (parse-error msg loc)
+  (exn:fail:parse msg (current-continuation-marks) loc))
+
+(check-equal?
+ (format-error "f.rkt" (parse-error "3:14: if expects a test\n  in: (if x)" '(3 14)))
+ "f.rkt:3:14: error: if expects a test\n  in: (if x)"
+ "the line:col prefix moves to the front, like a warning")
+
+(check-equal?
+ (format-error "f.rkt" (parse-error "2:0: C:/My Shiz/f.rkt:2:0: read-syntax: expected a `)`" '(2 0)))
+ "f.rkt:2:0: error: read-syntax: expected a `)`"
+ "a reader error's repeated path and location are dropped, even with spaces in the path")
+
+(check-equal?
+ (format-error "f.rkt" (parse-error "something odd" #f))
+ "f.rkt: error: something odd"
+ "a parse error with no location prints just the file")
+
+(check-equal?
+ (format-error "f.rkt" (exn:fail "boom" (current-continuation-marks)))
+ "f.rkt: error: boom"
+ "any other failure prints just the file")
+
+;; --- contracts at the module boundaries ---------------------------------------
+;; A checker that returns the wrong kind of value is blamed by name, instead of
+;; crashing later somewhere unrelated (like the sort).
+
+(check-exn #rx"blaming: scope.rkt \\(Ryan\\)"
+           (λ () (lint-program '() '() #:scope (λ (p) (list "not a diagnostic"))))
+           "check-scope returning a non-diagnostic blames scope.rkt")
+
+(check-exn #rx"blaming: rules.rkt \\(Eni\\)"
+           (λ () (lint-program '() (list (λ (node) '()))
+                               #:scope (λ (p) '())
+                               #:style (λ (r p) (list (diagnostic 'x 'warning "m" '(0 0))))))
+           "a diagnostic at line 0 (lines start at 1) blames rules.rkt")
+
+(check-exn #rx"blaming: main.rkt"
+           (λ () (lint-program (list 'not-an-ast) '() #:scope (λ (p) '())))
+           "main passing a non-AST to a checker blames main itself")
+
+(check-exn #rx"blaming: main.rkt"
+           (λ () (lint-program '() (list 'not-a-function)
+                               #:scope (λ (p) '()) #:style (λ (r p) '())))
+           "a rule list with a non-function in it blames main, which passed it")

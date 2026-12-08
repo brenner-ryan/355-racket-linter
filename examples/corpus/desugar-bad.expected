@@ -1,0 +1,3 @@
+desugar-bad.rkt:7:2: warning: n shadows an outer binding of n  [shadowing]
+desugar-bad.rkt:13:17: warning: negativ is unbound  [unbound-var]
+desugar-bad.rkt:21:8: warning: loop expects 1 argument but got 2  [arity-mismatch]
