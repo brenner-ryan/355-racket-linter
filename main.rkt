@@ -9,9 +9,9 @@
 ;;        file.rkt:12:4: warning: <message>  [rule-id]
 ;;   5. exit non-zero when there are warnings, so it works in scripts
 ;;
-;; Configuration: --disable <rule-id> turns a rule off (and optionally a .lintrc
-;; file). Since Eni's rules are just functions in a list, disabling is a filter
-;; over that list.
+;; Configuration: --disable <rule-id> turns a rule off; repeat it to turn off
+;; several. It filters the diagnostics by rule-id (see filter-disabled), so it
+;; works for Ryan's scope checks and Eni's style rules alike.
 ;;
 ;; Exit codes:  0 = no diagnostics,  1 = diagnostics reported,
 ;;              2 = a file could not be linted (parse error, crash in a module).
@@ -27,6 +27,7 @@
 (provide format-diagnostic
          diagnostic<?
          sort-diagnostics
+         filter-disabled
          lint-program
          lint-file
          run-files
@@ -68,6 +69,13 @@
 (define (sort-diagnostics ds)
   (sort ds diagnostic<?))
 
+;; filter-disabled : (listof symbol) (listof diagnostic) -> (listof diagnostic)
+;; Drop every diagnostic whose rule-id was turned off with --disable. Filtering
+;; the diagnostics (not the rule list) means one flag works the same for scope
+;; checks and style rules: anything with a rule-id can be disabled.
+(define (filter-disabled disabled ds)
+  (filter (λ (d) (not (memq (diagnostic-rule-id d) disabled))) ds))
+
 ;; exit-code : (listof diagnostic) -> (or 0 1)
 (define (exit-code ds)
   (if (null? ds) 0 1))
@@ -93,16 +101,18 @@
 (define (lint-file path [rules default-rules])
   (lint-program (parse-file path) rules))
 
-;; run-files : (listof path) [#:lint (path -> (listof diagnostic))] -> exit code
-;; Lint each file in order, print its diagnostics to stdout, and report a file
-;; that fails (exn:fail) to stderr without stopping. Returns the worst exit code.
-(define (run-files files #:lint [lint lint-file])
+;; run-files : (listof path) [#:lint (path -> (listof diagnostic))]
+;;             [#:disabled (listof symbol)] -> exit code
+;; Lint each file in order, drop disabled rule ids, print the rest to stdout,
+;; and report a file that fails (exn:fail) to stderr without stopping. Returns
+;; the worst exit code, so a file whose warnings were all disabled counts as 0.
+(define (run-files files #:lint [lint lint-file] #:disabled [disabled '()])
   (for/fold ([worst 0]) ([file (in-list files)])
     (with-handlers ([exn:fail?
                      (λ (e)
                        (eprintf "~a: error: ~a\n" file (exn-message e))
                        2)])
-      (define ds (lint file))
+      (define ds (filter-disabled disabled (lint file)))
       (for ([d (in-list ds)])
         (displayln (format-diagnostic file d)))
       (max worst (exit-code ds)))))
@@ -112,10 +122,15 @@
 ;; ---------------------------------------------------------------------------
 
 (module+ main
+  (define disabled '())
   (command-line
    #:program "linter"
+   #:multi
+   [("--disable") rule-id
+                  "Turn off one rule by id, e.g. --disable unused-var (repeatable)"
+                  (set! disabled (cons (string->symbol rule-id) disabled))]
    #:args files
    (when (null? files)
      (eprintf "linter: no input files\n")
      (exit 2))
-   (exit (run-files files))))
+   (exit (run-files files #:disabled disabled))))

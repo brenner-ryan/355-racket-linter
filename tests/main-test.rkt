@@ -72,6 +72,18 @@
               '()
               "with no rules the style pass is skipped, so a stub run-rules can't crash it")
 
+;; --- filter-disabled -----------------------------------------------------------
+
+(let ([ds (list (d 1 0 'unbound-var) (d 2 0 'unused-var) (d 3 0 'unbound-var))])
+  (check-equal? (filter-disabled '() ds) ds "nothing disabled keeps everything")
+  (check-equal? (map diagnostic-rule-id (filter-disabled '(unbound-var) ds))
+                '(unused-var)
+                "drops every diagnostic with a disabled id")
+  (check-equal? (filter-disabled '(unbound-var unused-var) ds) '()
+                "several ids can be disabled at once")
+  (check-equal? (filter-disabled '(no-such-rule) ds) ds
+                "an id nothing reports changes nothing"))
+
 ;; --- lint-program end to end, with Ryan's real check-scope -------------------
 ;;   (define (f)        <- line 1
 ;;     (define y 5)     <- line 2: y is never used
@@ -126,3 +138,17 @@
   (check-regexp-match #rx"warn.rkt:2:1" out "later files are still linted"))
 
 (check-equal? (with-output-to-string (λ () (check-equal? (run-files '("ok.rkt") #:lint fake-lint) 0))) "")
+
+;; --- run-files with --disable -------------------------------------------------
+
+(let* ([code #f]
+       [out (with-output-to-string
+              (λ () (set! code (run-files '("warn.rkt") #:lint fake-lint #:disabled '(a)))))])
+  (check-equal? out "warn.rkt:2:1: warning: m  [b]\n" "disabled id is not printed")
+  (check-equal? code 1 "the remaining warning still sets exit 1"))
+
+(let* ([code #f]
+       [out (with-output-to-string
+              (λ () (set! code (run-files '("warn.rkt") #:lint fake-lint #:disabled '(a b)))))])
+  (check-equal? out "")
+  (check-equal? code 0 "every warning disabled means a clean exit"))
