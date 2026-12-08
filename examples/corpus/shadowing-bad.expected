@@ -1,0 +1,1 @@
+shadowing-bad.rkt:4:2: warning: x shadows an outer binding of x  [shadowing]
