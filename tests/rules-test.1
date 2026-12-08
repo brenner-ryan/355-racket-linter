@@ -1,0 +1,38 @@
+#lang racket
+;; tests/rules-test.rkt — Eni's tests for rules.rkt.
+;;
+;; Uses the hand-built trees in examples/sample-asts.rkt. One warn + one no-warn
+;; per rule. Uncomment as run-rules and the rules come to life.
+
+(require rackunit
+         "../common.rkt"
+         "../rules.rkt"
+         "../examples/sample-asts.rkt")
+;;
+;; (check-true
+;;  (for/or ([d (run-rules all-rules (list ex-if-true-false))])
+;;    (eq? (diagnostic-rule-id d) 'if-true-false))
+;;  "(if x #t #f) should be flagged as simplifiable to x")
+
+;helper function : it checks if run-rules flag this tree with the rule id
+(define(flagged? rule-id tree)
+  (for/or ([d (run-rules all-rules (list tree))])
+  (eq? (diagnostic-rule-id d) rule-id)))
+
+(check-equal? (run-rules '() ex-program) '()
+              "no rules should give no warnings")
+
+(check-equal? (length (run-rules all-rules ex-program)) 1
+              "ex-program has one style problem, the if on line 2")
+
+(test-case "rule 1: if-true-false / if-false-true"
+  (check-true  (flagged? 'if-true-false ex-if-true-false))
+  (check-false (flagged? 'if-true-false ex-if-false-true))
+  (check-true  (flagged? 'if-false-true ex-if-false-true))
+  (check-false (flagged? 'if-false-true ex-if-true-false)))
+
+(test-case "rule 2: not-not -> value"
+   (check-true (flagged? 'not-not ex-not-not)
+               "(not(not x)) should be flagged as simplifiable to x")
+   (check-false (flagged? 'not-not ex-single-not)
+                "(not x) should not be flagged"))
