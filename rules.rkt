@@ -19,7 +19,7 @@
 
 (require "common.rkt")
 
-(provide run-rules Rule-list)
+(provide run-rules all-rules)
 
 ;; A rule is a function: ast-node -> (listof diagnostic)
 
@@ -55,19 +55,68 @@
   (define nodes-to-check(append-map all-nodes program))
   (append-map check-node nodes-to-check))
 
-; Rule 1: if true false 
-; (if x #t #f)  ->  x
-(define (rule-if-true-false node)
+; Rule 1: if true false and false true
+; (if x #t #f)  ->  x and (if x #f #t)-> not x
+(define (rule-bool node)
   (match node[(ast-if _ (ast-lit #t _) (ast-lit #f _) loc)
               (list (diagnostic 'if-true-false 'warning "(if x #t #f) can be simplified to x" loc))]
+    [(ast-if _ (ast-lit #f _) (ast-lit #t _) loc)
+     (list (diagnostic 'if-false-true 'warning "(if x #f #t) can be simplified to (not x)" loc))]
     [_ '()]))
 
-; Rule 2: (if x #f #t)-> not x 
-(define (rule-if-false-true node)
-  (match node[(ast-if _ (ast-lit #f _) (ast-lit #t _) loc)
-              (list (diagnostic 'if-false-true 'warning "(if x #f #t) can be simplified to (not x)" loc))]
+;rule 2 : (not(not x)) -> x
+(define (rule-not-not node)
+  (match node [(ast-call (ast-var 'not _)
+                         (list (ast-call(ast-var 'not _)
+                                        (list _)
+                                        _)) loc)
+               (list (diagnostic 'not-not 'warning "(not (not x)) can be simplified to x" loc))]
     [_ '()]))
+
+; rule 3 : (if x y y) -> y
+; an if whose then and else branches are the same, so the if is redundant
+; helper for rule 3: two leaves the same, ignoring loc?
+(define (same-leaf? a b)
+  (match* (a b)
+    [((ast-var x _) (ast-var y _)) (eq? x y)]
+    [((ast-lit x _) (ast-lit y _)) (equal? x y)]
+    [(x y) #f]))
+
+(define (rule-redundant-if node)
+  (match node [(ast-if _ thn els loc)
+                      #:when (same-leaf? thn els)
+                      (list (diagnostic 'redundant-if 'warning "(if x y y) can be simplified to y" loc ))]
+    [_ '()]))
+
+; rule 4 : (lambda (x) (g x)) -> g
+; a lambda that only passes its parameter straight to another function is redundant(eta);
+; just use the function itself
+(define (rule-lambda node)
+  (match node
+    [(ast-lambda (list p)
+                (ast-call _ (list(ast-var a _)) _)
+                loc)
+                #:when (eq? p a)
+    (list (diagnostic 'redundant-lambda 'warning "(lambda (x) (g x)) can be simplified to g" loc ))]
+[_ '()]))
+
+
+; additional rule
+; rule 5: checks if the if's test was written as a fixed value, either #t or #f
+; (if #t a b) -> a  and  (if #f a b) -> b
+(define (rule-constant-if node)
+  (match node
+    [(ast-if (ast-lit #t _) a b loc)
+     (list (diagnostic 'constant-if 'warning "(if #t a b) can be simplified to a" loc ))]
+    [(ast-if (ast-lit #f _) a b loc)
+     (list(diagnostic 'constant-if 'warning "(if #f a b) can be simplified to b" loc))]
+    [_ '()]))
+
+
 ;adding list of rules
-(define Rule-list
-  (list rule-if-true-false
-        rule-if-false-true))
+(define all-rules
+  (list rule-bool
+        rule-not-not
+        rule-redundant-if
+        rule-lambda
+        rule-constant-if))
