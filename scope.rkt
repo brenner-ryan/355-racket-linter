@@ -35,7 +35,8 @@
 
 (require "common.rkt")
 
-(provide check-scope)
+(provide check-scope
+         scope-trace)
 
 ;; ---------------------------------------------------------------------------
 ;; Bindings and the environment
@@ -118,12 +119,36 @@
     ;; Top-level defines stash their params' shadowing warnings on the binding
     ;; (same as internal defines), to be cancelled at a call site where the
     ;; param is passed the outer binding. Collect whatever survived the walk.
-    (append ds
-            (collect-tentative-shadow-warnings tops)
-            (resolve-unused (reverse (unbox groups))))))
+    (define late (append (collect-tentative-shadow-warnings tops)
+                         (resolve-unused (reverse (unbox groups)))))
+    (trace! 'finish #f late)
+    (append ds late)))
+
+;; ---------------------------------------------------------------------------
+;; Tracing (for demo.rkt)
+;; scope-trace : (or #f (symbol (or ast #f) any -> void))
+;; When set, the walk calls it as it goes:
+;;   'enter  node  names-in-scope   before a node is checked
+;;   'leave  node  diagnostics      after it, with every diagnostic from it and
+;;                                  below (a caller can tell new ones by eq?)
+;;   'finish #f    diagnostics      the ones only known at the end (unused,
+;;                                  surviving shadowing)
+;; Off (#f) by default, and it never changes what check-scope returns.
+;; ---------------------------------------------------------------------------
+(define scope-trace (make-parameter #f))
+
+(define (trace! event node payload)
+  (define t (scope-trace))
+  (when t (t event node payload)))
 
 ;; walk : ast env -> (listof diagnostic)
 (define (walk node env)
+  (trace! 'enter node (hash-keys env))
+  (define ds (walk-node node env))
+  (trace! 'leave node ds)
+  ds)
+
+(define (walk-node node env)
   (match node
     [(ast-var name loc)        (walk-var name loc env)]
     [(ast-lit _ _)             '()]
@@ -144,7 +169,10 @@
   (append-map (lambda (f)
                 (match f
                   [(ast-define name value _)
-                   (walk-define (hash-ref env name) value env)]
+                   (trace! 'enter f (hash-keys env))
+                   (define ds (walk-define (hash-ref env name) value env))
+                   (trace! 'leave f ds)
+                   ds]
                   [_ (walk f env)]))
               forms))
 
