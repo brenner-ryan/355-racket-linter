@@ -88,10 +88,8 @@
                       (list (diagnostic 'redundant-if 'warning "(if x y y) can be simplified to y" loc ))]
     [_ '()]))
 
-; rule 4 : (lambda (x) (g x)) -> g
-; a lambda that only passes its parameter straight to another function is redundant(eta);
-; just use the function itself
-(define (rule-lambda node)
+; helper for rule 4: does this one node look like (lambda (x) (g x))?
+(define (eta-lambda node)
   (match node
     [(ast-lambda (list p)
                 (ast-call _ (list(ast-var a _)) _)
@@ -100,7 +98,18 @@
     (list (diagnostic 'redundant-lambda 'warning "(lambda (x) (g x)) can be simplified to g" loc ))]
 [_ '()]))
 
-
+; rule 4 : (lambda (x) (g x)) -> g
+; it looks at a node's children, so it knows where each lambda sits 
+; a lambda that only passes its parameter straight to another function is redundant(eta);
+; just use the function itself
+(define (rule-lambda node)
+  (match kids 
+   (match node
+    [(ast-call fn args_ (list p)
+                (ast-callfn args _) args)]
+     [_ (ast-children node)]))
+  (append-map eta-lambda kids))
+  
 ; additional rule
 ; rule 5: checks if the if's test was written as a fixed value, either #t or #f
 ; (if #t a b) -> a  and  (if #f a b) -> b
