@@ -62,19 +62,27 @@
   (for/fold ([e env]) ([b (in-list bindings)])
     (hash-set e (binding-name b) b)))
 
-;; A fixed set of common Racket names, so that (display x) is not unbound.
-;; Built by querying the racket module's exports (all phases, value and syntax
-;; names). This is deterministic for a given Racket version.
+;; A fixed set of known names, so that (display x) or (check-equal? a b) is not
+;; unbound. Built by querying each library's exports (all phases, value and
+;; syntax names). This is deterministic for a given Racket version.
+;; racket: the language every file uses.
+;; rackunit: nearly every 355 file has (require rackunit) for its tests (#24).
+;;   The parser does not report a file's requires yet, so other libraries'
+;;   names can still show as unbound.
+(define builtin-libraries '(racket rackunit))
+
+(define (library-names lib)
+  (dynamic-require lib #f)
+  (define-values (vals syms) (module->exports lib))
+  (define (extract-names exports)
+    (apply append
+           (map (lambda (phase-group)
+                  (map (lambda (e) (car e)) (cdr phase-group)))
+                exports)))
+  (append (extract-names vals) (extract-names syms)))
+
 (define racket-builtins
-  (let ()
-    (dynamic-require 'racket #f)
-    (define-values (vals syms) (module->exports 'racket))
-    (define (extract-names exports)
-      (apply append
-             (map (lambda (phase-group)
-                    (map (lambda (e) (car e)) (cdr phase-group)))
-                  exports)))
-    (apply seteq (append (extract-names vals) (extract-names syms)))))
+  (apply seteq (append-map library-names builtin-libraries)))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers for building diagnostics and bindings
