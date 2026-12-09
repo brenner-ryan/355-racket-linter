@@ -62,18 +62,26 @@
     (hash-set e (binding-name b) b)))
 
 ;; A fixed set of common Racket names, so that (display x) is not unbound.
-;; Built by querying the racket module's exports (all phases, value and syntax
-;; names). This is deterministic for a given Racket version.
+;; Built by querying the exports (all phases, value and syntax names) of
+;; `racket` and of `rackunit`. The parser skips require forms, so scope.rkt
+;; cannot tell which libraries a file requires; rackunit is included because
+;; nearly every homework file does (require rackunit), and without it every
+;; check-equal? is reported as unbound (#24). This is deterministic for a given
+;; Racket version.
+(define builtin-modules '(racket rackunit))
+
 (define racket-builtins
   (let ()
-    (dynamic-require 'racket #f)
-    (define-values (vals syms) (module->exports 'racket))
     (define (extract-names exports)
       (apply append
              (map (lambda (phase-group)
                     (map (lambda (e) (car e)) (cdr phase-group)))
                   exports)))
-    (apply seteq (append (extract-names vals) (extract-names syms)))))
+    (define (exports-of mod)
+      (dynamic-require mod #f)
+      (define-values (vals syms) (module->exports mod))
+      (append (extract-names vals) (extract-names syms)))
+    (apply seteq (append-map exports-of builtin-modules))))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers for building diagnostics and bindings

@@ -34,6 +34,11 @@
 ;;   (unless t e ...)               => (if t (void) (begin e ...))
 ;;   (and a b ...)                  => (if a (and b ...) #f)
 ;;   (or a b ...)                   => (let ([tmp a]) (if tmp tmp (or b ...)))
+;;   (for ([x xs] [y ys]) body)     => (let ([x xs] [y ys]) body)
+;;   (for* ([x xs] [y ys]) body)    => (let ([x xs]) (let ([y ys]) body))
+;;   (for/fold ([acc a]) cls body)  => (let ([acc a]) (for cls body))
+;;   (match e [pat body] ...)       => (begin e (let ([v #f] ...) body) ...)
+;;                                     where v ... are pat's pattern variables
 ;;
 ;; The let shapes are exactly what scope.rkt looks for (see PR #13): a let is
 ;; an immediately applied lambda, and a letrec is a lambda whose body is an
@@ -175,8 +180,7 @@
   '(let-values let*-values define-values
     case do
     set! quasiquote unquote
-    struct define-struct match match-define
-    for for/list for/fold for* for*/list))
+    struct define-struct match-define))
 
 ;; parse-exp : syntax -> ast
 ;; Turn one read-syntax datum into one AST node.
@@ -232,10 +236,14 @@
     [(and) (parse-and args loc)]
     [(or) (parse-or args loc)]
 
+    [(match) (parse-match stx args loc)]
+
     [else
-     (if (memq kw not-yet-supported)
-         (bad stx (format "~a is not supported by the parser yet" kw))
-         (ast-call (parse-exp head) (map parse-exp args) loc))]))
+     (cond
+       [(memq kw not-yet-supported)
+        (bad stx (format "~a is not supported by the parser yet" kw))]
+       [(for-form? kw) (parse-for stx kw args loc)]
+       [else (ast-call (parse-exp head) (map parse-exp args) loc)])]))
 
 ;; parse-define : syntax (listof syntax) loc -> ast
 ;;   (define x e)                -> (ast-define x e)
@@ -439,6 +447,220 @@
     [(cons a more)
      (with-temp 'or (parse-exp a) loc
        (lambda (tmp) (ast-if tmp tmp (parse-or more loc) loc)))]))
+
+;; ---------------------------------------------------------------------------
+;; for loops
+;;
+;; The checks only care about scope, not about looping, so a for is the let
+;; that binds its loop variables around the body:
+;;   (for ([x xs] [y ys]) body)   => ((lambda (x y) body) xs ys)
+;; The sequences are outside the lambda, so they cannot see x or y, which is
+;; how a plain `for` behaves. for* (and anything after a #:when / #:unless
+;; guard) nests one let per clause, so later clauses see earlier ones. A guard
+;; runs inside the variables bound so far, so it is put in front of the rest:
+;;   (for ([x xs] #:when (odd? x) [y ys]) body)
+;;     => (let ([x xs]) (begin (odd? x) (let ([y ys]) body)))
+;; for/fold and for*/fold bind their accumulators around the whole loop:
+;;   (for/fold ([acc a] #:result r) cls body) => (let ([acc a]) (for cls body) r)
+;; Every for/... variant (for/list, for/sum, for/and, ...) has the same scope,
+;; so they share this code. As with let, an unused loop variable is reported;
+;; name it _ (or _x) to say it is ignored on purpose.
+;; ---------------------------------------------------------------------------
+
+;; for-form? : symbol -> boolean
+(define (for-form? kw)
+  (and (symbol? kw)
+       (regexp-match? #rx"^for[*]?(/[^/]+)?$" (symbol->string kw))))
+
+(define (fold-form? kw)
+  (memq kw '(for/fold for*/fold for/foldr for*/foldr)))
+
+(define (kw-stx? s) (keyword? (syntax-e s)))
+
+;; parse-for : syntax symbol (listof syntax) loc -> ast
+(define (parse-for stx kw args loc)
+  (define star? (regexp-match? #rx"^for[*]" (symbol->string kw)))
+  (define fold? (fold-form? kw))
+  (when (and fold? (null? args))
+    (bad stx (format "~a expects accumulators, clauses and a body" kw)))
+  (define accs (and fold? (first args)))
+  ;; options before the clauses, like (for/vector #:length n (clauses) body)
+  (define-values (opts rest-args) (split-leading-options (if fold? (rest args) args)))
+  (match rest-args
+    [(list clauses body ..1)
+     (define loop
+       (parse-for-clauses star? (clause-list clauses)
+                          (lambda () (parse-body stx (drop-keywords body)))))
+     (define looped (if accs (parse-fold-accs accs loop loc) loop))
+     (if (null? opts)
+         looped
+         (ast-begin (append (map parse-exp opts) (list looped)) loc))]
+    [_ (bad stx (format "~a expects a list of clauses and a body" kw))]))
+
+;; split-leading-options : (listof syntax) -> (values (listof syntax) (listof syntax))
+;; Peel #:keyword expr pairs off the front; returns the exprs and what is left.
+(define (split-leading-options args)
+  (let loop ([args args] [opts '()])
+    (match args
+      [(list* k e more) #:when (kw-stx? k) (loop more (cons e opts))]
+      [_ (values (reverse opts) args)])))
+
+;; drop-keywords : (listof syntax) -> (listof syntax)
+;; A body may hold #:break / #:final guards; keep their expressions, drop the
+;; keywords themselves.
+(define (drop-keywords forms)
+  (filter (lambda (f) (not (kw-stx? f))) forms))
+
+(define (clause-list cs)
+  (or (syntax->list cs)
+      (bad cs "expected a list of for clauses like ([x lst])")))
+
+;; parse-for-clauses : boolean (listof syntax) (-> ast) -> ast
+;; Build the nested lets for the clauses, with (inner) as the innermost body.
+(define (parse-for-clauses star? clauses inner)
+  (let nest ([cs clauses])
+    (match cs
+      ['() (inner)]
+      [(list* k guard more) #:when (kw-stx? k)
+       (ast-begin (list (parse-exp guard) (nest more)) (loc-of guard))]
+      [(list k) #:when (kw-stx? k)
+       (bad k (format "~a needs an expression after it" (syntax-e k)))]
+      [_
+       ;; a run of [id seq] clauses: one for for*, all up to the next guard for for
+       (define-values (run more)
+         (if star?
+             (values (list (first cs)) (rest cs))
+             (splitf-at cs (lambda (c) (not (kw-stx? c))))))
+       (define-values (ids inits) (for-clause-bindings run))
+       (ast-call (ast-lambda ids (nest more) (loc-of (first run)))
+                 inits
+                 (loc-of (first run)))])))
+
+;; for-clause-bindings : (listof syntax) -> (values (listof symbol) (listof ast))
+;; [x seq] binds x to seq. [(k v) seq] binds both names; the lambda needs one
+;; argument per name, so the extra names get a placeholder #f.
+(define (for-clause-bindings clauses)
+  (for/fold ([ids '()] [inits '()] #:result (values (reverse ids) (reverse inits)))
+            ([c (in-list clauses)])
+    (match (syntax->list c)
+      [(list x seq) #:when (symbol? (syntax-e x))
+       (values (cons (syntax-e x) ids) (cons (parse-exp seq) inits))]
+      [(list xs seq) #:when (syntax->list xs)
+       (define names (parse-param-list xs (syntax->list xs)))
+       (when (null? names) (bad c "a for clause needs at least one name"))
+       (define placeholders (for/list ([_ (in-list (rest names))]) (ast-lit #f (loc-of c))))
+       (values (append (reverse names) ids)
+               (append (reverse (cons (parse-exp seq) placeholders)) inits))]
+      [_ (bad c "a for clause must look like [name sequence]")])))
+
+;; parse-fold-accs : syntax ast loc -> ast
+;; ([acc init] ... maybe #:result r) around the loop:
+;;   ((lambda (acc ...) loop r) init ...)
+(define (parse-fold-accs accs loop loc)
+  (define parts (or (syntax->list accs)
+                    (bad accs "expected accumulators like ([acc 0])")))
+  (define-values (bindings tail) (splitf-at parts (lambda (p) (not (kw-stx? p)))))
+  (define result
+    (match tail
+      ['() '()]
+      [(list* _k r _) (list (parse-exp r))]
+      [_ (bad accs "#:result needs an expression")]))
+  (define-values (xs es) (for/lists (xs es) ([b (in-list bindings)])
+                           (parse-binding b)))
+  (ast-call (ast-lambda xs
+                        (if (null? result) loop (ast-begin (cons loop result) loc))
+                        loc)
+            (map parse-exp es)
+            loc))
+
+;; ---------------------------------------------------------------------------
+;; match
+;;
+;; Each clause binds its pattern variables around its body, so a clause is a
+;; let of those variables. The value they get does not matter to the checks,
+;; so it is a placeholder #f:
+;;   (match e [(list a b) body] [_ other])
+;;     => (begin e ((lambda (a b) body) #f #f) other)
+;; Expressions inside a pattern, like the predicate in (? number? n) or the
+;; function in (app f v), are checked in the scope around the match. A
+;; #:when guard is part of its clause's body, so it sees the pattern variables.
+;; Like let, an unused pattern variable is reported; use _ for "ignored".
+;; ---------------------------------------------------------------------------
+
+;; parse-match : syntax (listof syntax) loc -> ast
+(define (parse-match stx args loc)
+  (match args
+    [(list e clauses ...)
+     (define clause-asts (append-map parse-match-clause clauses))
+     (ast-begin (cons (parse-exp e) clause-asts) loc)]
+    [_ (bad stx "match expects an expression and clauses")]))
+
+;; parse-match-clause : syntax -> (listof ast)
+;; The expressions from the pattern, then the clause itself.
+(define (parse-match-clause c)
+  (define parts (syntax->list c))
+  (unless (and parts (>= (length parts) 2))
+    (bad c "a match clause must look like [pattern body ...]"))
+  (define-values (vars refs) (pattern-bindings (first parts)))
+  ;; [pat (=> fail) body ...] also binds fail
+  (define-values (extra body)
+    (match (rest parts)
+      [(cons arrow more)
+       #:when (match (syntax->list arrow)
+                [(list a id) (and (eq? (syntax-e a) '=>) (symbol? (syntax-e id)))]
+                [_ #f])
+       (values (list (syntax-e (second (syntax->list arrow)))) more)]
+      [b (values '() b)]))
+  (define all-vars (remove-duplicates (append vars extra)))
+  (define clause-loc (loc-of c))
+  (define body-ast (parse-body c (drop-keywords body)))
+  (append (map parse-exp refs)
+          (list (if (null? all-vars)
+                    body-ast
+                    (ast-call (ast-lambda all-vars body-ast clause-loc)
+                              (for/list ([_ (in-list all-vars)]) (ast-lit #f clause-loc))
+                              clause-loc)))))
+
+;; pattern-bindings : syntax -> (values (listof symbol) (listof syntax))
+;; The names a match pattern binds, and the expressions inside it.
+(define (pattern-bindings pat)
+  (define vars '())
+  (define refs '())
+  (define (bind! s) (set! vars (cons (syntax-e s) vars)))
+  (define (ref! s) (set! refs (cons s refs)))
+  ;; _ binds nothing; ... ___ ..k __k are repetition markers
+  (define (not-a-var? sym)
+    (or (memq sym '(_ ... ___))
+        (regexp-match? #rx"^(\\.\\.|__)[0-9]+$" (symbol->string sym))))
+  (define (walk p)
+    (define e (syntax-e p))
+    (define l (syntax->list p))
+    (cond
+      [(symbol? e) (unless (not-a-var? e) (bind! p))]
+      [(and l (pair? l))
+       (define args (rest l))
+       (case (syntax-e (first l))
+         [(quote) (void)]
+         [(quasiquote) (for-each qwalk args)]
+         [(? app) (unless (null? args) (ref! (first args)) (for-each walk (rest args)))]
+         [(==) (unless (null? args) (ref! (first args)))]
+         [(regexp pregexp) (unless (null? args) (for-each walk (rest args)))]
+         [(struct*) (for ([f (in-list (if (null? args) '() (rest args)))])
+                      (match (syntax->list f)
+                        [(list _field fp) (walk fp)]
+                        [_ (void)]))]
+         ;; list, list*, cons, vector, and, or, not, list-rest, a struct name, ...
+         [else (for-each walk args)])]
+      [else (void)]))                   ; a literal: number, string, #t, '(), ...
+  (define (qwalk q)
+    (define l (syntax->list q))
+    (cond
+      [(and l (pair? l) (memq (syntax-e (first l)) '(unquote unquote-splicing)))
+       (for-each walk (rest l))]
+      [l (for-each qwalk l)]
+      [else (void)]))
+  (walk pat)
+  (values (reverse vars) (reverse refs)))
 
 ;; ---------------------------------------------------------------------------
 ;; Parameters and bodies
