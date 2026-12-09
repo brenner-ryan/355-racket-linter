@@ -35,7 +35,8 @@
 
 (require "common.rkt")
 
-(provide check-scope)
+(provide check-scope
+         scope-trace)
 
 ;; ---------------------------------------------------------------------------
 ;; Bindings and the environment
@@ -61,27 +62,27 @@
   (for/fold ([e env]) ([b (in-list bindings)])
     (hash-set e (binding-name b) b)))
 
-;; A fixed set of common Racket names, so that (display x) is not unbound.
-;; Built by querying the exports (all phases, value and syntax names) of
-;; `racket` and of `rackunit`. The parser skips require forms, so scope.rkt
-;; cannot tell which libraries a file requires; rackunit is included because
-;; nearly every homework file does (require rackunit), and without it every
-;; check-equal? is reported as unbound (#24). This is deterministic for a given
-;; Racket version.
-(define builtin-modules '(racket rackunit))
+;; A fixed set of known names, so that (display x) or (check-equal? a b) is not
+;; unbound. Built by querying each library's exports (all phases, value and
+;; syntax names). This is deterministic for a given Racket version.
+;; racket: the language every file uses.
+;; rackunit: nearly every 355 file has (require rackunit) for its tests (#24).
+;;   The parser does not report a file's requires yet, so other libraries'
+;;   names can still show as unbound.
+(define builtin-libraries '(racket rackunit))
+
+(define (library-names lib)
+  (dynamic-require lib #f)
+  (define-values (vals syms) (module->exports lib))
+  (define (extract-names exports)
+    (apply append
+           (map (lambda (phase-group)
+                  (map (lambda (e) (car e)) (cdr phase-group)))
+                exports)))
+  (append (extract-names vals) (extract-names syms)))
 
 (define racket-builtins
-  (let ()
-    (define (extract-names exports)
-      (apply append
-             (map (lambda (phase-group)
-                    (map (lambda (e) (car e)) (cdr phase-group)))
-                  exports)))
-    (define (exports-of mod)
-      (dynamic-require mod #f)
-      (define-values (vals syms) (module->exports mod))
-      (append (extract-names vals) (extract-names syms)))
-    (apply seteq (append-map exports-of builtin-modules))))
+  (apply seteq (append-map library-names builtin-libraries)))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers for building diagnostics and bindings
@@ -126,12 +127,36 @@
     ;; Top-level defines stash their params' shadowing warnings on the binding
     ;; (same as internal defines), to be cancelled at a call site where the
     ;; param is passed the outer binding. Collect whatever survived the walk.
-    (append ds
-            (collect-tentative-shadow-warnings tops)
-            (resolve-unused (reverse (unbox groups))))))
+    (define late (append (collect-tentative-shadow-warnings tops)
+                         (resolve-unused (reverse (unbox groups)))))
+    (trace! 'finish #f late)
+    (append ds late)))
+
+;; ---------------------------------------------------------------------------
+;; Tracing (for demo.rkt)
+;; scope-trace : (or #f (symbol (or ast #f) any -> void))
+;; When set, the walk calls it as it goes:
+;;   'enter  node  names-in-scope   before a node is checked
+;;   'leave  node  diagnostics      after it, with every diagnostic from it and
+;;                                  below (a caller can tell new ones by eq?)
+;;   'finish #f    diagnostics      the ones only known at the end (unused,
+;;                                  surviving shadowing)
+;; Off (#f) by default, and it never changes what check-scope returns.
+;; ---------------------------------------------------------------------------
+(define scope-trace (make-parameter #f))
+
+(define (trace! event node payload)
+  (define t (scope-trace))
+  (when t (t event node payload)))
 
 ;; walk : ast env -> (listof diagnostic)
 (define (walk node env)
+  (trace! 'enter node (hash-keys env))
+  (define ds (walk-node node env))
+  (trace! 'leave node ds)
+  ds)
+
+(define (walk-node node env)
   (match node
     [(ast-var name loc)        (walk-var name loc env)]
     [(ast-lit _ _)             '()]
@@ -152,7 +177,10 @@
   (append-map (lambda (f)
                 (match f
                   [(ast-define name value _)
-                   (walk-define (hash-ref env name) value env)]
+                   (trace! 'enter f (hash-keys env))
+                   (define ds (walk-define (hash-ref env name) value env))
+                   (trace! 'leave f ds)
+                   ds]
                   [_ (walk f env)]))
               forms))
 

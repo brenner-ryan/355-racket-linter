@@ -1,0 +1,2 @@
+parse-bad.rkt:3:14: error: if expects a test, a then branch and an else branch
+  in: (if x)
