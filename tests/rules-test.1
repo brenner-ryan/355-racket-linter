@@ -38,6 +38,22 @@
 (check-equal? (length (run-rules all-rules ex-program)) 1
               "ex-program has one style problem, the if on line 2")
 
+; source: (map (lambda (x) (g x)) xs)   <- lambda passed as an argument, should warn
+(define ex-map-eta
+  (ast-call (ast-var 'map '(1 1))
+            (list ex-eta-lambda (ast-var 'xs '(1 25)))
+            '(1 0)))
+
+; source: (let ([x 5]) (g x))  <- parser turns it into ((lambda (x) (g x)) 5), should NOT warn
+(define ex-let-call
+  (ast-call ex-eta-lambda
+            (list (ast-lit 5 '(1 9)))
+            '(1 0)))
+
+; source: (not x y)   <- not takes 1, given 2
+(define ex-not-two-args
+  (ast-call (ast-var 'not '(1 1)) (list (ast-var 'x '(1 5)) (ast-var 'y '(1 7))) '(1 0)))
+
 ;helper function : it checks if run-rules flag this tree with the rule id
 (define(flagged? rule-id tree)
   (for/or ([d (run-rules all-rules (list tree))])
@@ -45,6 +61,14 @@
 
 (check-equal? (run-rules '() ex-program) '()
               "no rules should give no warnings")
+
+; helper for rule 6: built-in functions and how many arguments each one takes
+(define builtin-arity
+  (hash 'not   1
+        'car   1
+        'cdr   1
+        'cons  2
+        'null? 1))
 
 (test-case "rule 1: if-true-false / if-false-true"
   (check-true  (flagged? 'if-true-false ex-if-true-false))
@@ -63,8 +87,9 @@
   (check-false (flagged? 'redundant-if ex-if-true-false)))
 
 (test-case "rule 4: redundant-lambda"
-  (check-true  (flagged? 'redundant-lambda ex-eta-lambda))
-  (check-false (flagged? 'redundant-lambda ex-multi-body-lambda)))
+  (check-true  (flagged? 'redundant-lambda ex-map-eta))
+  (check-false (flagged? 'redundant-lambda ex-let-call))
+  (check-false (flagged? 'redundant-lambda (ast-call (ast-var 'map '(1 1)) (list ex-multi-body-lambda) '(1 0)))))
 
 (test-case "rule 5: constant-if"
   (check-true  (flagged? 'constant-if ex-constant-if))
