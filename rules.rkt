@@ -54,6 +54,36 @@
   (define nodes-to-check(append-map all-nodes program))
   (append-map check-node nodes-to-check))
 
+;; ---------------------------------------------------------------------------
+;; define-rule : a macro that builds a rule from name + id + pattern + message.
+;; a loc named inside the pattern and a loc written by the macro are
+;; different names in racket, so the macro gets the location with node-loc instead.
+;; ---------------------------------------------------------------------------
+; helper for define-rule: get the loc of any box
+(define (node-loc node)
+  (match node
+    [(ast-var _ loc)        loc]
+    [(ast-lit _ loc)        loc]
+    [(ast-call _ _ loc)     loc]
+    [(ast-if _ _ _ loc)     loc]
+    [(ast-lambda _ _ loc)   loc]
+    [(ast-begin _ loc)      loc]
+    [(ast-define _ _ loc)   loc]))
+
+(define-syntax define-rule
+  (syntax-rules ()
+    [(define-rule name id pattern #:when condition message)
+     (define (name node)
+       (match node
+         [pattern #:when condition
+                  (list (diagnostic id 'warning message (node-loc node)))]
+         [_ '()]))]
+    [(define-rule name id pattern message)
+     (define (name node)
+       (match node
+         [pattern (list (diagnostic id 'warning message (node-loc node)))]
+         [_ '()]))]))
+
 ; Rule 1: if true false and false true
 ; (if x #t #f)  ->  x and (if x #f #t)-> not x
 (define (rule-bool node)
@@ -64,13 +94,10 @@
     [_ '()]))
 
 ;rule 2 : (not(not x)) -> x
-(define (rule-not-not node)
-  (match node [(ast-call (ast-var 'not _)
-                         (list (ast-call(ast-var 'not _)
-                                        (list _)
-                                        _)) loc)
-               (list (diagnostic 'not-not 'warning "(not (not x)) can be simplified to x" loc))]
-    [_ '()]))
+(define-rule rule-not-not 'not-not
+  (ast-call (ast-var 'not _) (list (ast-call (ast-var 'not _) (list _) _)) _)
+  "(not (not x)) can be simplified to x")
+
 
 ; rule 3 : (if x y y) -> y
 ; an if whose then and else branches are the same, so the if is redundant
@@ -81,20 +108,20 @@
     [((ast-lit x _) (ast-lit y _)) (equal? x y)]
     [(x y) #f]))
 
-(define (rule-redundant-if node)
-  (match node [(ast-if _ thn els loc)
-                      #:when (same-leaf? thn els)
-                      (list (diagnostic 'redundant-if 'warning "(if x y y) can be simplified to y" loc ))]
-    [_ '()]))
+(define-rule rule-redundant-if 'redundant-if
+  (ast-if _ thn els _)
+  #:when (same-leaf? thn els)
+  "(if x y y) can be simplified to y")
 
 ; helper for rule 4: does this one node look like (lambda (x) (g x))?
+; g must be a variable that is not parameter itself , so that means (lambda (x) (x x)) is skipped 
 (define (eta-lambda node)
   (match node
     [(ast-lambda (list p)
-                (ast-call _ (list(ast-var a _)) _)
+                (ast-call (ast-var f _) (list(ast-var a _)) _)
                 loc)
-                #:when (eq? p a)
-    (list (diagnostic 'redundant-lambda 'warning "(lambda (x) (g x)) can be simplified to g" loc ))]
+                #:when (and (eq? p a) (not (eq? f p)))
+    (list (diagnostic 'redundant-lambda 'warning (format "(lambda (~a) (~a ~a)) can be simplified to ~a" p f p f) loc ))]
 [_ '()]))
 
 ; rule 4 : (lambda (x) (g x)) -> g
@@ -105,6 +132,7 @@
   (define kids
     (match node
       [(ast-call fn args _) args]          ; skip fn: ((lambda (x) ...) 5) is a let
+      [(ast-define _ _ _) '()]             ; skip define value: (define (f x) ...) is a function
       [_ (ast-children node)]))
   (append-map eta-lambda kids))
   

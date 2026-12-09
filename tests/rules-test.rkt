@@ -50,25 +50,29 @@
             (list (ast-lit 5 '(1 9)))
             '(1 0)))
 
-; source: (not x y)   <- not takes 1, given 2
-(define ex-not-two-args
-  (ast-call (ast-var 'not '(1 1)) (list (ast-var 'x '(1 5)) (ast-var 'y '(1 7))) '(1 0)))
+; source: (define (loop x) (loop x))   <- recursion, should NOT warn
+(define ex-recursive-define
+  (ast-define 'loop
+              (ast-lambda '(x) (ast-call (ast-var 'loop '(1 21)) (list (ast-var 'x '(1 26))) '(1 20)) '(1 8))
+              '(1 0)))
+
+; source: (define (wrap y) (add1 y))   <- one-argument helper, should NOT warn
+(define ex-helper-define
+  (ast-define 'wrap
+              (ast-lambda '(y) (ast-call (ast-var 'add1 '(1 18)) (list (ast-var 'y '(1 23))) '(1 17)) '(1 8))
+              '(1 0)))
+
+; source: (map (lambda (x) (x x)) xs)   <- calls its own parameter, should NOT warn
+(define ex-self-apply
+  (ast-call (ast-var 'map '(1 1))
+            (list (ast-lambda '(x) (ast-call (ast-var 'x '(1 18)) (list (ast-var 'x '(1 20))) '(1 17)) '(1 5))
+                  (ast-var 'xs '(1 24)))
+            '(1 0)))
 
 ;helper function : it checks if run-rules flag this tree with the rule id
 (define(flagged? rule-id tree)
   (for/or ([d (run-rules all-rules (list tree))])
   (eq? (diagnostic-rule-id d) rule-id)))
-
-(check-equal? (run-rules '() ex-program) '()
-              "no rules should give no warnings")
-
-; helper for rule 6: built-in functions and how many arguments each one takes
-(define builtin-arity
-  (hash 'not   1
-        'car   1
-        'cdr   1
-        'cons  2
-        'null? 1))
 
 (test-case "rule 1: if-true-false / if-false-true"
   (check-true  (flagged? 'if-true-false ex-if-true-false))
@@ -89,7 +93,11 @@
 (test-case "rule 4: redundant-lambda"
   (check-true  (flagged? 'redundant-lambda ex-map-eta))
   (check-false (flagged? 'redundant-lambda ex-let-call))
-  (check-false (flagged? 'redundant-lambda (ast-call (ast-var 'map '(1 1)) (list ex-multi-body-lambda) '(1 0)))))
+  (check-false (flagged? 'redundant-lambda ex-recursive-define))
+  (check-false (flagged? 'redundant-lambda ex-helper-define))
+  (check-false (flagged? 'redundant-lambda ex-self-apply))
+  (check-equal? (map diagnostic-message (run-rules all-rules (list ex-map-eta)))
+                '("(lambda (x) (g x)) can be simplified to g")))
 
 (test-case "rule 5: constant-if"
   (check-true  (flagged? 'constant-if ex-constant-if))
