@@ -113,6 +113,17 @@
                 "prog:3:6: warning: x is unbound  [unbound-var]")
               "the real pipeline finds both planted problems, in order")
 
+;; --- default-rules: the style rules run without passing a rule list --------
+;;   (if #t #t #f)   <- constant test, and (if x #t #f) is just x
+
+(check-equal? (map diagnostic-rule-id
+                   (lint-program (list (ast-if (ast-lit #t '(1 4))
+                                               (ast-lit #t '(1 7))
+                                               (ast-lit #f '(1 10))
+                                               '(1 0)))))
+              '(if-true-false constant-if)
+              "lint-program runs Eni's all-rules by default")
+
 ;; --- run-files: printing, error isolation, exit code ------------------------
 
 (define (fake-lint file)

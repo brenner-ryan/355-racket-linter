@@ -40,10 +40,8 @@
          exit-code
          default-rules)
 
-;; The rule list handed to run-rules.
-;; TODO: replace with Eni's exported rule list (e.g. all-rules) once rules.rkt
-;; provides one. Until then no style rules run.
-(define default-rules '())
+;; The rule list handed to run-rules: every style rule rules.rkt exports.
+(define default-rules all-rules)
 
 ;; ---------------------------------------------------------------------------
 ;; Contracts at the module boundaries
@@ -154,8 +152,7 @@
                       #:scope [scope check-scope]
                       #:style [style run-rules])
   ;; With no rules there is nothing for the style pass to do, so it is not
-  ;; called. Same result as running zero rules, and it lets the linter run
-  ;; end to end while rules.rkt is still a stub.
+  ;; called. Same result as running zero rules.
   (define checked-scope (with-contract check-scope/c scope "scope.rkt (Ryan)"))
   (define checked-style (with-contract run-rules/c style "rules.rkt (Eni)"))
   (sort-diagnostics
