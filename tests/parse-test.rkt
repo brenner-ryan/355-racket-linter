@@ -362,3 +362,98 @@
               "a begin used as an expression stays an ast-begin")
 
 (check-true (parse-fails? "(lambda () (begin))") "a body that splices to nothing has no body")
+
+;; --- for loops (#24): a for is the let that binds its loop variables ---------
+
+;; (for ([x xs]) x) => ((lambda (x) x) xs), located at the clause
+(check-equal? (parse-str "(for ([x xs]) x)")
+              (ast-call (ast-lambda '(x) (ast-var 'x '(1 14)) '(1 6))
+                        (list (ast-var 'xs '(1 9)))
+                        '(1 6)))
+
+;; plain for: both sequences are outside the lambda (one let)
+(check-match (parse-str "(for/list ([x xs] [y ys]) (+ x y))")
+             (ast-call (ast-lambda '(x y) (ast-call (ast-var '+ _) _ _) _)
+                       (list (ast-var 'xs _) (ast-var 'ys _))
+                       _))
+
+;; for*: one let per clause, so the second sequence sees x
+(check-match (parse-str "(for*/list ([x xs] [y x]) y)")
+             (ast-call (ast-lambda '(x)
+                                   (ast-call (ast-lambda '(y) (ast-var 'y _) _)
+                                             (list (ast-var 'x _))
+                                             _)
+                                   _)
+                       (list (ast-var 'xs _))
+                       _))
+
+;; a #:when guard runs inside the loop variables bound so far
+(check-match (parse-str "(for ([x xs] #:when (odd? x)) x)")
+             (ast-call (ast-lambda '(x)
+                                   (ast-begin (list (ast-call (ast-var 'odd? _) (list (ast-var 'x _)) _)
+                                                    (ast-var 'x _))
+                                              _)
+                                   _)
+                       (list (ast-var 'xs _))
+                       _))
+
+;; [(k v) seq] binds both names; the extra name gets a placeholder argument
+(check-match (parse-str "(for ([(k v) h]) v)")
+             (ast-call (ast-lambda '(k v) (ast-var 'v _) _)
+                       (list (ast-var 'h _) (ast-lit #f _))
+                       _))
+
+;; for/fold binds its accumulators around the loop; #:result sees them
+(check-match (parse-str "(for/fold ([acc 0] #:result acc) ([x xs]) (+ acc x))")
+             (ast-call (ast-lambda '(acc)
+                                   (ast-begin (list (ast-call (ast-lambda '(x) _ _)
+                                                              (list (ast-var 'xs _))
+                                                              _)
+                                                    (ast-var 'acc _))
+                                              _)
+                                   _)
+                       (list (ast-lit 0 _))
+                       _))
+
+(check-true (parse-fails? "(for (x) x)") "a for clause must be [name sequence]")
+(check-true (parse-fails? "(for ([x xs]))") "a for needs a body")
+
+;; --- match (#24): each clause is a let of its pattern variables --------------
+
+(check-equal? (parse-str "(match e [(list a b) a] [_ 0])")
+              (ast-begin (list (ast-var 'e '(1 7))
+                               (ast-call (ast-lambda '(a b) (ast-var 'a '(1 21)) '(1 9))
+                                         (list (ast-lit #f '(1 9)) (ast-lit #f '(1 9)))
+                                         '(1 9))
+                               (ast-lit 0 '(1 27)))
+                         '(1 0)))
+
+;; expressions in a pattern are checked outside the clause; ... binds nothing
+(check-match (parse-str "(match e [(? number? n) n] [(app f (list xs ...)) xs])")
+             (ast-begin (list (ast-var 'e _)
+                              (ast-var 'number? _)
+                              (ast-call (ast-lambda '(n) _ _) _ _)
+                              (ast-var 'f _)
+                              (ast-call (ast-lambda '(xs) _ _) _ _))
+                        _))
+
+;; quasipatterns bind only the unquoted names; quoted symbols are literals
+(check-match (parse-str "(match e [`(lambda (,x) ,body) body] ['done 1])")
+             (ast-begin (list (ast-var 'e _)
+                              (ast-call (ast-lambda '(x body) (ast-var 'body _) _) _ _)
+                              (ast-lit 1 _))
+                        _))
+
+;; a #:when guard sees the pattern variables
+(check-match (parse-str "(match e [(cons a d) #:when (null? d) a])")
+             (ast-begin (list (ast-var 'e _)
+                              (ast-call (ast-lambda '(a d)
+                                                    (ast-begin (list (ast-call (ast-var 'null? _) _ _)
+                                                                     (ast-var 'a _))
+                                                               _)
+                                                    _)
+                                        _ _))
+                        _))
+
+(check-true (parse-fails? "(match)") "match needs an expression")
+(check-true (parse-fails? "(match e [x])") "a match clause needs a body")

@@ -1,0 +1,4 @@
+match-bad.rkt:5:4: warning: h is defined but never used  [unused-var]
+match-bad.rkt:5:27: warning: c is unbound  [unbound-var]
+match-bad.rkt:6:4: warning: s is defined but never used  [unused-var]
+match-bad.rkt:6:8: warning: strng? is unbound  [unbound-var]

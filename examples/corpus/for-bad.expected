@@ -1,0 +1,4 @@
+for-bad.rkt:4:2: warning: acc is defined but never used  [unused-var]
+for-bad.rkt:5:7: warning: total is unbound  [unbound-var]
+for-bad.rkt:8:13: warning: x is defined but never used  [unused-var]
+for-bad.rkt:8:23: warning: x is unbound  [unbound-var]
