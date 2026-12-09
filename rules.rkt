@@ -37,7 +37,6 @@
     [(ast-begin exprs _)       exprs]                 ; begin: all its exprs (already a list)
     [(ast-define _ value _)    (list value)]))        ; define: just its value (name is a symbol, not a box)
 
-
 (define (all-nodes node)
   (cons node(append-map all-nodes(ast-children node))))
 
@@ -103,11 +102,10 @@
 ; a lambda that only passes its parameter straight to another function is redundant(eta);
 ; just use the function itself
 (define (rule-lambda node)
-  (match kids 
-   (match node
-    [(ast-call fn args_ (list p)
-                (ast-callfn args _) args)]
-     [_ (ast-children node)]))
+  (define kids
+    (match node
+      [(ast-call fn args _) args]          ; skip fn: ((lambda (x) ...) 5) is a let
+      [_ (ast-children node)]))
   (append-map eta-lambda kids))
   
 ; additional rule
