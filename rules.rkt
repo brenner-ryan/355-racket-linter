@@ -41,6 +41,14 @@
   (cons node(append-map all-nodes(ast-children node))))
 
 ;; ---------------------------------------------------------------------------
+;; Current-program
+;;with this func the whole progran is being checked, run rules set it that means a rule that needs to see
+; the program can read it
+;; it starts empty which makes a run called by itself still works.
+;; ---------------------------------------------------------------------------
+(define current-program(make-parameter '()))
+
+;; ---------------------------------------------------------------------------
 ;; run-rules : (listof rule) (listof ast) -> (listof diagnostic)
 ;; Apply every rule at every node of every top-level form.
 ;; check-node : ast -> (listof diagnostic)
@@ -52,7 +60,9 @@
 (define (check-node node)
   (append-map (lambda (rule) (rule node)) rules))
   (define nodes-to-check(append-map all-nodes program))
-  (append-map check-node nodes-to-check))
+  ; let any rule see the whole program while it runs 
+  (parameterize ([current-program program])
+    (append-map check-node nodes-to-check)))
 
 ;; ---------------------------------------------------------------------------
 ;; define-rule : a macro that builds a rule from name + id + pattern + message.
@@ -147,6 +157,43 @@
      (list(diagnostic 'constant-if 'warning "(if #f a b) can be simplified to b" loc))]
     [_ '()]))
 
+; helper for rule 6: built-in functions and how many arguments each one takes
+(define builtin-arity
+  (hash 'not   1
+        'car   1
+        'cdr   1
+        'cons  2
+        'null? 1))
+
+; helper for rule 6: every name the program defines itself
+; (define names and lambda params; a let is a lambda after the parser rewrites it)
+(define (bound-names program)
+  (append-map (lambda (node)
+                (match node
+                  [(ast-define name _ _)    (list name)]
+                  [(ast-lambda params _ _)  params]
+                  [_ '()]))
+              (append-map all-nodes program)))
+
+; This asks if it is a known built-in called with the wrong number of arguments
+; a name the program defines itself is skipped, because it is not the built-in anymore
+(define (wrong-arity? name args)
+  (define expected (hash-ref builtin-arity name #f))   ; #f if not a built-in we know
+  (and expected
+       (not (member name (bound-names (current-program))))
+       (not (= (length args) expected))))
+
+; rule 6 : builtin-arity
+; a call to a built-in with the wrong number of arguments for instance (not x y)
+(define (rule-builtin-arity node)
+  (match node
+    [(ast-call (ast-var name _) args loc)
+     #:when (wrong-arity? name args)
+     (list (diagnostic 'builtin-arity 'error
+                       (format "~a expects ~a argument(s), given ~a"
+                               name (hash-ref builtin-arity name) (length args))
+                       loc))]
+    [_ '()]))
 
 ;adding list of rules
 (define all-rules
@@ -154,4 +201,5 @@
         rule-not-not
         rule-redundant-if
         rule-lambda
-        rule-constant-if))
+        rule-constant-if
+        rule-builtin-arity))

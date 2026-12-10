@@ -68,6 +68,32 @@
             (list (ast-lambda '(x) (ast-call (ast-var 'x '(1 18)) (list (ast-var 'x '(1 20))) '(1 17)) '(1 5))
                   (ast-var 'xs '(1 24)))
             '(1 0)))
+; source: (not x y)   <- ~ takes 1, given 2
+(define ex-not-two-args
+  (ast-call (ast-var 'not '(1 1)) (list (ast-var 'x '(1 5)) (ast-var 'y '(1 7))) '(1 0)))
+
+; source: (cons 1)    <- cons takes 2, given 1
+(define ex-cons-one-arg
+  (ast-call (ast-var 'cons '(1 1)) (list (ast-lit 1 '(1 6))) '(1 0)))
+
+; source: (define (g car) (car 1 2))   <- car is the parameter here, should NOT warn
+(define ex-car-param
+  (ast-define 'g
+              (ast-lambda '(car) (ast-call (ast-var 'car '(1 17)) (list (ast-lit 1 '(1 21)) (ast-lit 2 '(1 23))) '(1 16)) '(1 8))
+              '(1 0)))
+
+; source: (let ([cdr list]) (cdr lst lst))   <- parser gives ((lambda (cdr) (cdr lst lst)) list), should NOT warn
+(define ex-cdr-let
+  (ast-call (ast-lambda '(cdr) (ast-call (ast-var 'cdr '(1 19)) (list (ast-var 'lst '(1 23)) (ast-var 'lst '(1 27))) '(1 18)) '(1 0))
+            (list (ast-var 'list '(1 12)))
+            '(1 0)))
+
+; source: (define (null? a b) (and a b))  then  (null? 1 2)   <- user's own null? takes 2, should NOT warn
+(define ex-own-null
+  (list (ast-define 'null?
+                    (ast-lambda '(a b) (ast-call (ast-var 'and '(1 21)) (list (ast-var 'a '(1 25)) (ast-var 'b '(1 27))) '(1 20)) '(1 8))
+                    '(1 0))
+        (ast-call (ast-var 'null? '(2 1)) (list (ast-lit 1 '(2 7)) (ast-lit 2 '(2 9))) '(2 0))))
 
 ;helper function : it checks if run-rules flag this tree with the rule id
 (define(flagged? rule-id tree)
@@ -102,3 +128,14 @@
 (test-case "rule 5: constant-if"
   (check-true  (flagged? 'constant-if ex-constant-if))
   (check-false (flagged? 'constant-if ex-if-true-false)))
+
+(test-case "rule 6: builtin-arity"
+  (check-true  (flagged? 'builtin-arity ex-not-two-args))
+  (check-true  (flagged? 'builtin-arity ex-cons-one-arg))
+  (check-false (flagged? 'builtin-arity ex-single-not))
+  (check-false (flagged? 'builtin-arity ex-call-f))
+  (check-false (flagged? 'builtin-arity ex-car-param))
+  (check-false (flagged? 'builtin-arity ex-cdr-let))
+  (check-equal? (run-rules all-rules ex-own-null) '())
+  (check-equal? (map diagnostic-message (run-rules all-rules (list ex-not-two-args)))
+                '("not expects 1 argument(s), given 2")))
