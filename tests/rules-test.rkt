@@ -68,6 +68,13 @@
             (list (ast-lambda '(x) (ast-call (ast-var 'x '(1 18)) (list (ast-var 'x '(1 20))) '(1 17)) '(1 5))
                   (ast-var 'xs '(1 24)))
             '(1 0)))
+; source: (not x y)   <- ~ takes 1, given 2
+(define ex-not-two-args
+  (ast-call (ast-var 'not '(1 1)) (list (ast-var 'x '(1 5)) (ast-var 'y '(1 7))) '(1 0)))
+
+; source: (cons 1)    <- cons takes 2, given 1
+(define ex-cons-one-arg
+  (ast-call (ast-var 'cons '(1 1)) (list (ast-lit 1 '(1 6))) '(1 0)))
 
 ;helper function : it checks if run-rules flag this tree with the rule id
 (define(flagged? rule-id tree)
@@ -102,3 +109,11 @@
 (test-case "rule 5: constant-if"
   (check-true  (flagged? 'constant-if ex-constant-if))
   (check-false (flagged? 'constant-if ex-if-true-false)))
+
+(test-case "rule 6: builtin-arity"
+  (check-true  (flagged? 'builtin-arity ex-not-two-args))
+  (check-true  (flagged? 'builtin-arity ex-cons-one-arg))
+  (check-false (flagged? 'builtin-arity ex-single-not))
+  (check-false (flagged? 'builtin-arity ex-call-f))
+  (check-equal? (map diagnostic-message (run-rules all-rules (list ex-not-two-args)))
+                '("not expects 1 argument(s), given 2")))

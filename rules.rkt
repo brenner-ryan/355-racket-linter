@@ -147,6 +147,30 @@
      (list(diagnostic 'constant-if 'warning "(if #f a b) can be simplified to b" loc))]
     [_ '()]))
 
+; helper for rule 6: built-in functions and how many arguments each one takes
+(define builtin-arity
+  (hash 'not   1
+        'car   1
+        'cdr   1
+        'cons  2
+        'null? 1))
+
+; This asks if it is a known built-in called with the wrong number of arguments
+(define (wrong-arity? name args)
+  (define expected (hash-ref builtin-arity name #f))   ; #f if not a built-in we know
+  (and expected (not (= (length args) expected))))
+
+; rule 6 : builtin-arity
+; a call to a built-in with the wrong number of arguments for instance (not x y)
+(define (rule-builtin-arity node)
+  (match node
+    [(ast-call (ast-var name _) args loc)
+     #:when (wrong-arity? name args)
+     (list (diagnostic 'builtin-arity 'error
+                       (format "~a expects ~a argument(s), given ~a"
+                               name (hash-ref builtin-arity name) (length args))
+                       loc))]
+    [_ '()]))
 
 ;adding list of rules
 (define all-rules
@@ -154,4 +178,5 @@
         rule-not-not
         rule-redundant-if
         rule-lambda
-        rule-constant-if))
+        rule-constant-if
+        rule-builtin-arity))
